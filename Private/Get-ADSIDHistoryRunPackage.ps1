@@ -18,6 +18,7 @@ function Get-ADSIDHistoryRunPackage {
         [Parameter(Mandatory)][DateTime] $Started
     )
 
+    $Style = Get-RunPackageStyle
     $Gaps = [System.Collections.Generic.List[string]]::new()
     $SeenErrors = [System.Collections.Generic.HashSet[string]]::new()
     foreach ($ReadError in $ReadErrors) {
@@ -172,15 +173,20 @@ function Get-ADSIDHistoryRunPackage {
 
     $Description = Get-RunPackagePage -Name 'SIDHistory'
     $Figures = @(
-        @{ Key = 'objects-with-sid-history'; Label = 'Objects with SID history'; Kind = 'Count'; Value = $ObjectRows.Count }
-        @{ Key = 'entries'; Label = 'SID history entries'; Kind = 'Count'; Value = $EntryCount }
         @{ Key = 'to-remove'; Label = 'Entries to remove'; Kind = 'Count'; Value = $TargetedCount }
         @{ Key = 'failed'; Label = 'Failed actions'; Kind = 'Count'; Value = $FailedActions }
         @{ Key = 'entries-removed'; Label = 'Entries removed in this run'; Kind = 'Count'; Value = $Removed }
+        @{ Key = 'objects-with-sid-history'; Label = 'Objects with SID history'; Kind = 'Count'; Value = $ObjectRows.Count }
         @{ Key = 'objects-to-clean'; Label = 'Objects to clean'; Kind = 'Count'; Value = $Targeted.Count }
+        @{ Key = 'entries'; Label = 'SID history entries'; Kind = 'Count'; Value = $EntryCount }
         @{ Key = 'sid-domains'; Label = 'Source domains'; Kind = 'Count'; Value = $SidDomainRows.Count }
     )
-    $ActionColumns = @(ConvertTo-RunPackageColumn -Definition ([ordered] @{
+    $ActionFilters = 'result', 'sidDomain', 'domain'
+    # A table can name one kind of object only when all of its rows are that kind.
+    $ObjectTypes = @($ObjectRows.objectType | Select-Object -Unique)
+    $ObjectKind = if ($ObjectTypes.Count -eq 1 -and $ObjectTypes[0] -in 'user', 'computer', 'group') { $ObjectTypes[0].ToLowerInvariant() }
+    $HistoryRows.Reverse()
+    $ActionColumns = @(ConvertTo-RunPackageColumn -Tones @{ result = $Style.ResultTones } -Definition ([ordered] @{
                 name = 'Text|Object'; sid = 'Text|SID history entry'; sidDomain = 'Text|Source domain'; result = 'Text|Result'; actionAt = 'DateTime|When'; error = 'Text|Error'
                 domain = 'Text|Domain'; distinguishedName = 'Text|Distinguished name'; objectGuid = 'Text|Object GUID'
             }))
@@ -204,24 +210,32 @@ function Get-ADSIDHistoryRunPackage {
             if ($Waiting.Count) { @{ Id = 'sid-history-to-remove'; Severity = 'Medium'; Area = 'SID history'; Title = 'SID history to remove'; Detail = 'These objects have SID history entries that match the cleanup rules and are still there. An entry gives its object the access of the old account.'; Fix = 'Check that no resource still depends on the old SIDs, and let the cleanup remove the entries.'; Objects = $Waiting.ToArray() } }
             if ($Unselected.Count) { @{ Id = 'sid-history-unknown-domain'; Severity = 'Low'; Area = 'SID history'; Title = 'SID history from unknown domains'; Detail = 'These entries come from domains that are neither in the forest nor trusted, and this run did not select them.'; Fix = 'Find out where the entries come from and include the type Unknown when they are no longer needed.'; Objects = $Unselected.ToArray() } }
         )
-        Dataset    = @(
-            @{
-                Key = 'objects'; Title = 'Objects with SID history'; Description = 'Every object that carries SID history, with the decision and the reason.'
-                Columns = @(ConvertTo-RunPackageColumn -Definition ([ordered] @{
-                            name = 'Text|Object'; decision = 'Text|Decision'; reason = 'Text|Reason'; entries = 'Number|Entries'; entriesToRemove = 'Number|Entries to remove'; entriesRemoved = 'Number|Entries removed in this run'
-                            objectType = 'Text|Type'; enabled = 'Boolean|Enabled'; sidDomains = 'Text|Source domains'; internalEntries = 'Number|From this forest'; externalEntries = 'Number|From trusted domains'; unknownEntries = 'Number|From unknown domains'
-                            lastLogon = 'DateTime|Last logon'; passwordLastSet = 'DateTime|Password last set'; created = 'DateTime|Created'; changed = 'DateTime|Changed'; domain = 'Text|Domain'
-                            samAccountName = 'Text|Account name'; userPrincipalName = 'Text|User principal name'; sidHistory = 'Text|SID history'; distinguishedName = 'Text|Distinguished name'; objectGuid = 'Text|Object GUID'
-                        }))
-                Rows = $ObjectRows
-            }
-            @{
-                Key = 'sid-domains'; Title = 'Source domains'; Description = 'The domains the SID history entries come from.'
-                Columns = @(ConvertTo-RunPackageColumn -Definition ([ordered] @{ name = 'Text|Source domain'; type = 'Text|Type'; objects = 'Number|Objects'; entries = 'Number|Entries'; domainSid = 'Text|Domain SID' }))
-                Rows = $SidDomainRows
-            }
-            @{ Key = 'actions'; Title = 'Actions in this run'; Description = 'Each SID history entry this run removed or previewed, with the result and the error. Empty for a report-only run.'; Columns = $ActionColumns; Rows = $ActionRows }
-            @{ Key = 'history'; Title = 'History'; Description = "Every stored action of earlier runs and of this run, including previews.$($HistoryKept.Note)"; Columns = $ActionColumns; Rows = $HistoryRows }
-        )
+        Dataset    = @(Select-RunPackageDataset -Dataset @(
+                @{
+                    Key = 'actions'; ObjectKind = $ObjectKind; Title = 'Actions in this run'; Description = 'Each SID history entry this run removed or previewed, with the result and the error. Empty for a report-only run.'
+                    Filters = $ActionFilters; Columns = $ActionColumns
+                    Rows = ConvertTo-RunPackageOrder -Rows $ActionRows -Rank $Style.GetResultRank
+                }
+                @{
+                    Key = 'objects'; ObjectKind = $ObjectKind; Title = 'Objects with SID history'; Description = 'Every object that carries SID history, with the decision and the reason.'
+                    Filters = 'decision', 'objectType', 'domain'
+                    Columns = @(ConvertTo-RunPackageColumn -Tones @{ decision = @{ 'Remove all' = 'Warning'; 'Remove some' = 'Warning' } } -Definition ([ordered] @{
+                                name = 'Text|Object'; decision = 'Text|Decision'; reason = 'Text|Reason'; entries = 'Number|Entries'; entriesToRemove = 'Number|Entries to remove'; entriesRemoved = 'Number|Entries removed in this run'; sidDomains = 'Text|Source domains'; lastLogon = 'DateTime|Last logon'
+                                objectType = 'Text|Type'; enabled = 'Boolean|Enabled'; internalEntries = 'Number|From this forest'; externalEntries = 'Number|From trusted domains'; unknownEntries = 'Number|From unknown domains'
+                                passwordLastSet = 'DateTime|Password last set'; created = 'DateTime|Created'; changed = 'DateTime|Changed'; domain = 'Text|Domain'
+                                samAccountName = 'Text|Account name'; userPrincipalName = 'Text|User principal name'; sidHistory = 'Text|SID history'; distinguishedName = 'Text|Distinguished name'; objectGuid = 'Text|Object GUID'
+                            }))
+                    Rows = ConvertTo-RunPackageOrder -Rows $ObjectRows -Rank {
+                        param($Row)
+                        if ($FailedObjects.Contains([string] $Row.distinguishedName)) { 0 } elseif ($Row.entriesToRemove -gt $Row.entriesRemoved) { 1 } elseif ($Row.unknownEntries) { 2 } else { 3 }
+                    } -Weight { param($Row) 1000000 - $Row.entries }
+                }
+                @{
+                    Key = 'sid-domains'; Title = 'Source domains'; Description = 'The domains the SID history entries come from.'; Filters = 'type'
+                    Columns = @(ConvertTo-RunPackageColumn -Tones @{ type = @{ Unknown = 'Warning' } } -Definition ([ordered] @{ name = 'Text|Source domain'; type = 'Text|Type'; objects = 'Number|Objects'; entries = 'Number|Entries'; domainSid = 'Text|Domain SID' }))
+                    Rows = ConvertTo-RunPackageOrder -Rows $SidDomainRows -Rank { param($Row) if ($Row.type -eq 'Unknown') { 0 } else { 1 } } -Weight { param($Row) 1000000 - $Row.entries }
+                }
+                @{ Key = 'history'; Title = 'History'; Description = "Every stored action of earlier runs and of this run, including previews, newest first.$($HistoryKept.Note)"; Filters = $ActionFilters; Columns = $ActionColumns; Rows = ConvertTo-RunPackageOrder -Rows $HistoryRows -Rank { 0 } -Weight $Style.GetNewestFirst }
+            ))
     }
 }

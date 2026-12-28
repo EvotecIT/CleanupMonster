@@ -15,6 +15,7 @@ function Get-ADServiceAccountRunPackage {
     )
 
     $Now = Get-Date
+    $Style = Get-RunPackageStyle
     $Gaps = [System.Collections.Generic.List[string]]::new()
     $Domains = [System.Collections.Generic.List[string]]::new()
     foreach ($Domain in $Report.Keys) {
@@ -57,7 +58,7 @@ function Get-ADServiceAccountRunPackage {
         $Row['result'] = $Result
         $Row['error'] = ConvertTo-RunPackageText -Value $Record.ActionComment
         $Row['actionAt'] = $Record.ActionDate
-        $Row['reason'] = ConvertTo-RunPackageText -Value $Record.SelectionReason
+        $Row['reason'] = ConvertTo-RunPackageText -Value (ConvertTo-RunPackageReason -Value $Record.SelectionReason)
         $Row['distinguishedName'] = ConvertTo-RunPackageText -Value $Record.DistinguishedName
         $ActionRows.Add($Row)
         $Results[[string] $Record.DistinguishedName] = $Result
@@ -78,7 +79,7 @@ function Get-ADServiceAccountRunPackage {
             $Key = [string] $Account.DistinguishedName
             $Choice = $SelectedByName[$Key]
             $Reason = if ($Choice) {
-                $Choice.SelectionReason
+                ConvertTo-RunPackageReason -Value $Choice.SelectionReason
             } else {
                 @(foreach ($Stage in 'Disable', 'Delete') { if ($Decisions[$Stage].Contains($Key)) { "${Stage}: $($Decisions[$Stage][$Key])" } }) -join ' '
             }
@@ -129,9 +130,9 @@ function Get-ADServiceAccountRunPackage {
             if ($Disable) { @{ Key = 'to-disable'; Label = 'To disable'; Kind = 'Count'; Value = $Totals.Disable } }
             if ($Delete) { @{ Key = 'to-delete'; Label = 'To delete'; Kind = 'Count'; Value = $Totals.Delete } }
             @{ Key = 'failed'; Label = 'Failed actions'; Kind = 'Count'; Value = $FailedObjects.Count }
-            @{ Key = 'accounts-read'; Label = 'Service accounts read'; Kind = 'Count'; Value = $AccountRows.Count }
             if ($Disable) { @{ Key = 'disabled'; Label = 'Disabled in this run'; Kind = 'Count'; Value = $Completed.Disable } }
             if ($Delete) { @{ Key = 'deleted'; Label = 'Deleted in this run'; Kind = 'Count'; Value = $Completed.Delete } }
+            @{ Key = 'accounts-read'; Label = 'Service accounts read'; Kind = 'Count'; Value = $AccountRows.Count }
         )
         $Package['Finding'] = @(
             if ($FailedObjects.Count) { @{ Id = 'service-account-cleanup-failed'; Severity = 'High'; Area = 'Cleanup'; Title = 'Cleanup actions failed'; Detail = 'The cleanup tried to change these service accounts and did not succeed.'; Fix = 'Check the error of each account and the permissions of the account that runs the cleanup.'; Objects = $FailedObjects.ToArray() } }
@@ -139,24 +140,31 @@ function Get-ADServiceAccountRunPackage {
             if ($Waiting.Delete.Count) { @{ Id = 'service-accounts-to-delete'; Severity = 'Medium'; Area = 'Stale service accounts'; Title = 'Stale service accounts to delete'; Detail = 'These service accounts match the rules for deletion and are still waiting for it.'; Fix = 'Check that no service uses them and let the cleanup delete them.'; Objects = $Waiting.Delete.ToArray() } }
         )
     }
-    $Package['Dataset'] = @(
-        @{
-            Key = 'service-accounts'; Title = 'Service accounts'; Description = 'Every managed service account the run read, with the values it was judged by, the decision and the reason.'
-            Columns = @(ConvertTo-RunPackageColumn -Definition ([ordered] @{
-                        name = 'Text|Service account'; decision = 'Text|Decision'; reason = 'Text|Reason'; result = 'Text|Result in this run'; enabled = 'Boolean|Enabled'; accountType = 'Text|Type'
-                        lastLogon = 'DateTime|Last logon'; lastLogonDays = 'Number|Days since last logon'; passwordLastSet = 'DateTime|Password last set'; passwordAgeDays = 'Number|Password age in days'
-                        passwordReaders = 'Number|Principals that can retrieve the password'; created = 'DateTime|Created'; domain = 'Text|Domain'; samAccountName = 'Text|Account name'; distinguishedName = 'Text|Distinguished name'; objectGuid = 'Text|Object GUID'
-                    }))
-            Rows = $AccountRows
-        }
-        @{
-            Key = 'actions'; Title = 'Actions in this run'; Description = 'What this run did or previewed, with the result and the error. Empty for a report-only run.'
-            Columns = @(ConvertTo-RunPackageColumn -Definition ([ordered] @{
-                        name = 'Text|Service account'; action = 'Text|Action'; result = 'Text|Result'; actionAt = 'DateTime|When'; error = 'Text|Error'; reason = 'Text|Why it was selected'
-                        accountType = 'Text|Type'; domain = 'Text|Domain'; distinguishedName = 'Text|Distinguished name'; objectGuid = 'Text|Object GUID'
-                    }))
-            Rows = $ActionRows
-        }
-    )
+    $DecisionRank = @{ Delete = 1; Disable = 2 }
+    $Package['Dataset'] = @(Select-RunPackageDataset -Dataset @(
+            @{
+                Key = 'actions'; Title = 'Actions in this run'; Description = 'What this run did or previewed, with the result and the error. Empty for a report-only run.'; Filters = 'result', 'action', 'accountType', 'domain'
+                Columns = @(ConvertTo-RunPackageColumn -Tones @{ result = $Style.ResultTones } -Definition ([ordered] @{
+                            name = 'Text|Service account'; action = 'Text|Action'; result = 'Text|Result'; actionAt = 'DateTime|When'; error = 'Text|Error'; reason = 'Text|Why it was selected'
+                            accountType = 'Text|Type'; domain = 'Text|Domain'; distinguishedName = 'Text|Distinguished name'; objectGuid = 'Text|Object GUID'
+                        }))
+                Rows = ConvertTo-RunPackageOrder -Rows $ActionRows -Rank $Style.GetResultRank
+            }
+            @{
+                Key = 'service-accounts'; Title = 'Service accounts'; Description = 'Every managed service account the run read, with the values it was judged by, the decision and the reason.'; Filters = 'decision', 'result', 'accountType', 'domain'
+                Columns = @(ConvertTo-RunPackageColumn -Tones @{ result = $Style.ResultTones; decision = @{ Disable = 'Warning'; Delete = 'Warning' } } -Definition ([ordered] @{
+                            name = 'Text|Service account'; decision = 'Text|Decision'; reason = 'Text|Reason'; result = 'Text|Result in this run'
+                            lastLogon = 'DateTime|Last logon'; lastLogonDays = 'Number|Days since last logon'; passwordLastSet = 'DateTime|Password last set'; passwordAgeDays = 'Number|Password age in days'; enabled = 'Boolean|Enabled'; accountType = 'Text|Type'
+                            passwordReaders = 'Number|Principals that can retrieve the password'; created = 'DateTime|Created'; domain = 'Text|Domain'; samAccountName = 'Text|Account name'; distinguishedName = 'Text|Distinguished name'; objectGuid = 'Text|Object GUID'
+                        }))
+                Rows = ConvertTo-RunPackageOrder -Rows $AccountRows -Rank {
+                    param($Row)
+                    if ($Row['result'] -eq 'Failed') { 0 } elseif ($DecisionRank.ContainsKey([string] $Row.decision)) { $DecisionRank[[string] $Row.decision] } else { 3 }
+                } -Weight {
+                    param($Row)
+                    if ($null -eq $Row['lastLogonDays']) { 0 } else { 1000000 - $Row['lastLogonDays'] }
+                }
+            }
+        ))
     $Package
 }

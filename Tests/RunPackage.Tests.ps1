@@ -42,11 +42,12 @@ BeforeAll {
     function Disable-MyDevice { param($InputObject, [switch] $Confirm, [switch] $WhatIf) [PSCustomObject] @{ Success = $true; Message = 'Disabled' } }
 
     # The writer belongs to PSSharedGoods and is tested there. Here it records what it is asked to write, and refuses a
-    # value without a column, which the real one does too.
+    # value or filter without a column, which the real one does too.
     function Export-RunPackage {
         [CmdletBinding()]
         param($Path, $ProviderId, $ProductVersion, $Started, $MaximumSizeMB, $Title, $Page, $RunMode, $Scope, $Gap, $State = 'Completed', $StateReason, $Verdict, $Figure, $Finding, $History, $Dataset)
         foreach ($Table in $Dataset) {
+            foreach ($Name in $Table.Filters) { if ($Name -cnotin $Table.Columns.Key) { throw "$($Table.Key) has no column $Name." } }
             foreach ($Row in $Table.Rows) { foreach ($Name in $Row.Keys) { if ($Name -cnotin $Table.Columns.Key) { throw "$($Table.Key) has no column $Name." } } }
         }
         $script:Package = @{ Figures = @{}; Rows = @{}; Findings = @{}; State = $State }
@@ -109,6 +110,7 @@ Describe 'Run packages of the cleanup commands' {
             @{
                 PendingDeletion = [ordered] @{ 'PENDING$@contoso.com' = & $NewRecord 'PENDING' 'Disable' $true $PendingSince }
                 History         = [System.Collections.ArrayList] @(
+                    & $NewRecord 'OLD0' 'Disable' $true $OldRun.AddDays(7)
                     & $NewRecord 'OLD1' 'Disable' $true $OldRun
                     & $NewRecord 'OLD2' 'Disable' $false $OldRun 'Access is denied.'
                     & $NewRecord 'OLD3' 'Delete' 'WhatIf' $OldRun
@@ -129,7 +131,7 @@ Describe 'Run packages of the cleanup commands' {
             foreach ($Row in $Package.Rows['computers']) { $Rows[$Row.name] = $Row }
             $Rows.Count | Should -Be 4
             $Rows['STALE'].decision | Should -Be 'Disable'
-            $Rows['STALE'].reason | Should -Match 'LastLogonDays=200'
+            $Rows['STALE'].reason | Should -Match '^Last logon was 200 days ago; the limit is 90\. '
             $Rows['STALE'].objectGuid | Should -Be $ComputerGuid.ToString('D')
             $Rows['STALE'].description | Should -Not -Match '[0-9a-f]{32}'
             $Rows['PENDING'].decision | Should -Be 'Already disabled'
@@ -144,8 +146,12 @@ Describe 'Run packages of the cleanup commands' {
             $Pending.isDue | Should -BeFalse
             $Pending.objectGuid | Should -Be $ComputerGuid.ToString('D')
 
-            $Package.Rows['history'].result | Should -Be @('Completed', 'Failed', 'WhatIf preview')
-            $Package.History | Should -HaveCount 1
+            # Newest first, and what to act on opens first.
+            $Package.Rows['history'].name | Should -Be @('OLD0', 'OLD3', 'OLD2', 'OLD1')
+            $Package.Rows['history'].result | Should -Be @('Completed', 'WhatIf preview', 'Failed', 'Completed')
+            $Package.Rows['computers'].name | Should -Be @('REMOTE', 'STALE', 'PENDING', 'ACTIVE')
+            $Package.Dataset.Key | Should -Be @('pending-computers', 'computers', 'history', 'domains', 'actions')
+            $Package.History | Should -HaveCount 2
             $Package.History[0].Ended | Should -Be $OldRun
             $Package.History[0].Values['disabled'] | Should -Be 1
             $Package.History[0].Values['deleted'] | Should -Be 0
@@ -162,7 +168,8 @@ Describe 'Run packages of the cleanup commands' {
             $Package.RunMode | Should -Be 'Applied'
             $Package.Figures['disabled'] | Should -Be 1
             $Package.Figures['failed'] | Should -Be 1
-            ($Package.Rows['actions'] | Where-Object { $_.name -eq 'REMOTE' }).error | Should -Be 'Access is denied.'
+            $Package.Rows['actions'].name | Should -Be @('REMOTE', 'STALE')
+            $Package.Rows['actions'][0].error | Should -Be 'Access is denied.'
             $Package.Findings['computer-cleanup-failed'] | Should -Be @('REMOTE')
             $Package.Findings['computers-to-disable'] | Should -Be @('REMOTE')
         }
@@ -312,7 +319,7 @@ Describe 'Run packages of the cleanup commands' {
             $Package.Findings['sid-history-to-remove'] | Should -Be @('User2')
             # Its entry from an unknown domain was not selected, so it is still there.
             $Package.Findings['sid-history-unknown-domain'] | Should -Be @('User1')
-            $Package.Rows['actions'].result | Should -Be @('Completed', 'Failed')
+            $Package.Rows['actions'].result | Should -Be @('Failed', 'Completed')
             $Package.Rows['sid-domains'].type | Should -Contain 'External'
         }
 
@@ -419,6 +426,22 @@ Describe 'Get-RunPackageTrend' {
         $Trend[0].Values['failed'] | Should -Be 1
         $Trend[0].Values.ContainsKey('deleted') | Should -BeFalse
         $Trend[1].Values['deleted'] | Should -Be 1
+    }
+}
+
+Describe 'ConvertTo-RunPackageReason' {
+    It 'reads <Value>' -ForEach @(
+        @{ Value = 'LastLogonDays=549 (LastLogonDateMoreThan=90); CreatedDays=Unknown allowed (RequireWhenCreatedMoreThan=90)'; Expected = 'Last logon was 549 days ago; the limit is 90. The creation date is not known, and the rules allow that.' }
+        @{ Value = 'LastLogonDate=2026-01-05 (LastLogonDateOlderThan=02/01/2026 00:00:00)'; Expected = 'Last logon was on 2026-01-05; the limit is 2026-02-01.' }
+        @{ Value = 'Enabled=False (IsEnabled=False); ServicePrincipalNameCount=0 (NoServicePrincipalName=True)'; Expected = 'It is disabled. It has no service principal names.' }
+        @{ Value = 'OperatingSystem=Windows 10 (19045) (IncludeSystems=Windows 10*,Windows 11*)'; Expected = 'The operating system Windows 10 (19045) is on the include list.' }
+        @{ Value = 'LastLogonDays=unknown (TreatMissingLastLogonDateAsStale=True)'; Expected = 'The last logon is not known, and the rules allow that.' }
+        @{ Value = 'Selected by account scope; no age criterion configured'; Expected = 'It is in scope, and no age rule is set.' }
+        @{ Value = 'RecordState=Matched; IntuneLastSeenDays=288 > 180 (recent Intune activity protection); PendingDays=30 >= 30; PreviousAction=StageDelete'; Expected = 'Last seen in Intune 288 days ago; the limit is 180. On the pending list for 30 days; the limit is 30. Found in Entra ID and Intune. The previous action was stage delete.' }
+        @{ Value = 'IncludeAutopilotGroupTag=Kiosk,Lab; OwnerState=WithoutOwner'; Expected = 'The rules include the Autopilot group tag Kiosk, Lab. The rules require the owner state WithoutOwner.' }
+        @{ Value = 'A reason from another version'; Expected = 'A reason from another version.' }
+    ) {
+        ConvertTo-RunPackageReason -Value $Value | Should -BeExactly $Expected
     }
 }
 

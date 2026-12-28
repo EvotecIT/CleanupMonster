@@ -398,12 +398,13 @@ Invoke-ADComputersCleanup -Disable -DisableLastLogonDateMoreThan 90 -ReportOnly 
 
 | Command | Tables |
 | --- | --- |
-| `Invoke-ADComputersCleanup` | computers, pending-computers, actions, history, domains |
-| `Invoke-ADServiceAccountsCleanup` | service-accounts, actions |
-| `Invoke-ADSIDHistoryCleanup` | objects, sid-domains, actions, history |
-| `Invoke-CloudDevicesCleanup` | devices, pending-devices, actions, history |
+| `Invoke-ADComputersCleanup` | pending-computers, actions, computers, history, domains |
+| `Invoke-ADServiceAccountsCleanup` | actions, service-accounts |
+| `Invoke-ADSIDHistoryCleanup` | actions, objects, sid-domains, history |
+| `Invoke-CloudDevicesCleanup` | pending-devices, actions, devices, history |
 
 - Every object that was read is included, with the decision and the reason for it, also when it was not selected.
+- What needs attention comes first: the table to act on opens first, and failed actions and the next due objects are at the top. A table without rows moves to the end.
 - It works for live, report-only and WhatIf runs, and the commands can share one folder.
 - The history in your data store is included, so trends start with the runs you already have. The service account cleanup keeps no history.
 - Domains that could not be read are named in the package. A run that stops early leaves a package with the reason.

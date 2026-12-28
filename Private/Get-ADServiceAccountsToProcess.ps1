@@ -104,7 +104,7 @@ function Get-ADServiceAccountsToProcess {
             $AccountData['SelectionReason'] = Get-ServiceAccountSelectionReason -Account ([pscustomobject] $AccountData) -ActionIf $ActionIf
             [PSCustomObject] $AccountData
         } elseif ($null -ne $Decisions) {
-            $Decisions[[string] $Account.DistinguishedName] = ($SkipReasons -join '; ') + '.'
+            $Decisions[[string] $Account.DistinguishedName] = ($SkipReasons -join '. ') + '.'
         }
     }
     foreach ($selectedAccount in $Output) { $selectedAccount }

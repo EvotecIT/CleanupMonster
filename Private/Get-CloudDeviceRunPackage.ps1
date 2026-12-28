@@ -19,6 +19,7 @@ function Get-CloudDeviceRunPackage {
     )
 
     $Now = Get-Date
+    $Style = Get-RunPackageStyle
     # Candidates, results and findings use the same names and order for the stages.
     $Stages = [ordered] @{
         Disable                 = @{ Name = 'Disable'; Figure = 'to-disable'; Label = 'To disable'; Done = 'disabled'; DoneLabel = 'Disabled in this run' }
@@ -64,7 +65,7 @@ function Get-CloudDeviceRunPackage {
             result          = & $GetResult $Record
             actionAt        = ConvertTo-RunPackageDate -Value $Record.ActionDate
             details         = ConvertTo-RunPackageText -Value $Record.ActionNotes
-            reason          = ConvertTo-RunPackageText -Value $Record.SelectionReason
+            reason          = ConvertTo-RunPackageText -Value (ConvertTo-RunPackageReason -Value $Record.SelectionReason)
             operatingSystem = ConvertTo-RunPackageText -Value $Record.OperatingSystem
             owner           = ConvertTo-RunPackageText -Value $Record.OwnerUserPrincipalName
             intuneUser      = ConvertTo-RunPackageText -Value $Record.IntuneUserPrincipalName
@@ -92,6 +93,7 @@ function Get-CloudDeviceRunPackage {
     }
 
     $DeviceRows = [System.Collections.Generic.List[object]]::new()
+    $SelectedDevices = [System.Collections.Generic.HashSet[object]]::new()
     $Waiting = @{}
     foreach ($Stage in $Stages.Keys) { $Waiting[$Stage] = [System.Collections.Generic.List[object]]::new() }
     $RecordStates = @{ Matched = 'Entra ID and Intune'; EntraOnly = 'Entra ID only'; IntuneOnly = 'Intune only' }
@@ -102,10 +104,15 @@ function Get-CloudDeviceRunPackage {
         $Actions = @($Item.CurrentActions | Where-Object { [string] $_.ActionStatus -ne 'ReportOnly' })
         $SelectedStages = @($Item.Candidates.Action | Where-Object { $_ } | Select-Object -Unique)
         $PendingStage = [string] $Item.PendingAction.Action
+        $Reason = if ($SelectedStages.Count) {
+            @(foreach ($Candidate in $Item.Candidates) { "$($Stages[[string] $Candidate.Action].Name): $(ConvertTo-RunPackageReason -Value $Candidate.SelectionReason)" }) -join ' '
+        } else {
+            $Projection.Reason -replace '\.; ', '. '
+        }
         $Row = [ordered] @{
             name                   = & $GetName $Device
             decision               = if ($SelectedStages.Count) { @(foreach ($Stage in $SelectedStages) { $Stages[[string] $Stage].Name }) -join '; ' } else { $Projection.Classification }
-            reason                 = ConvertTo-RunPackageText -Value $Projection.Reason
+            reason                 = ConvertTo-RunPackageText -Value $Reason
             result                 = ConvertTo-RunPackageText -Value @(foreach ($Action in $Actions) { "$($Stages[[string] $Action.Action].Name): $(& $GetResult $Action)" })
             enabled                = & $GetBoolean $Device.Enabled
             entraLastSeen          = ConvertTo-RunPackageDate -Value $Device.EntraLastSeen
@@ -132,11 +139,12 @@ function Get-CloudDeviceRunPackage {
         $Identifiers = & $GetIdentifiers $Device
         foreach ($Key in $Identifiers.Keys) { $Row[$Key] = $Identifiers[$Key] }
         $DeviceRows.Add($Row)
+        if ($SelectedStages.Count) { $null = $SelectedDevices.Add($Row) }
 
         foreach ($Stage in $SelectedStages) {
             if (@($Actions | Where-Object { [string] $_.Action -eq $Stage -and [string] $_.ActionStatus -eq 'True' }).Count) { continue }
             $StageReason = @($Item.Candidates | Where-Object { [string] $_.Action -eq $Stage })[0].SelectionReason
-            $Waiting[[string] $Stage].Add(@{ Name = $(if ($Row.name) { $Row.name } else { 'Unnamed device' }); Kind = 'cloud device'; Reason = ConvertTo-RunPackageText -Value $StageReason })
+            $Waiting[[string] $Stage].Add(@{ Name = $(if ($Row.name) { $Row.name } else { 'Unnamed device' }); Kind = 'cloud device'; Reason = ConvertTo-RunPackageText -Value (ConvertTo-RunPackageReason -Value $StageReason) })
         }
     }
 
@@ -162,7 +170,7 @@ function Get-CloudDeviceRunPackage {
             }
             $Row['addedAt'] = $AddedAt
             $Row['lastAction'] = if ($Stages.Contains($Action)) { $Stages[$Action].Name } else { $Action }
-            $Row['reason'] = ConvertTo-RunPackageText -Value $Record.SelectionReason
+            $Row['reason'] = ConvertTo-RunPackageText -Value (ConvertTo-RunPackageReason -Value $Record.SelectionReason)
             $Row['operatingSystem'] = ConvertTo-RunPackageText -Value $Record.OperatingSystem
             $Row['owner'] = ConvertTo-RunPackageText -Value $Record.OwnerUserPrincipalName
             $Row['intuneUser'] = ConvertTo-RunPackageText -Value $Record.IntuneUserPrincipalName
@@ -189,10 +197,13 @@ function Get-CloudDeviceRunPackage {
         $CompletedCount += $Completed[$Stage]
     }
     $EnabledStages = @($Stages.Keys | Where-Object { $CandidateTotals.Contains($_) })
+    $StageFigures = @(foreach ($Stage in $EnabledStages) { @{ Key = $Stages[$Stage].Figure; Label = $Stages[$Stage].Label; Kind = 'Count'; Value = [int] $CandidateTotals[$Stage] } })
+    # The first four are the prominent ones.
     $Figures = @(
-        foreach ($Stage in $EnabledStages) { @{ Key = $Stages[$Stage].Figure; Label = $Stages[$Stage].Label; Kind = 'Count'; Value = [int] $CandidateTotals[$Stage] } }
+        $StageFigures | Select-Object -First 2
         @{ Key = 'pending'; Label = 'On the pending list'; Kind = 'Count'; Value = $PendingRows.Count }
         @{ Key = 'failed'; Label = 'Failed actions'; Kind = 'Count'; Value = $FailedObjects.Count }
+        $StageFigures | Select-Object -Skip 2
         foreach ($Stage in $EnabledStages) { @{ Key = $Stages[$Stage].Done; Label = $Stages[$Stage].DoneLabel; Kind = 'Count'; Value = $Completed[$Stage] } }
         @{ Key = 'devices-read'; Label = 'Devices read'; Kind = 'Count'; Value = $DeviceRows.Count }
     )
@@ -205,9 +216,17 @@ function Get-CloudDeviceRunPackage {
     }
 
     $Description = Get-RunPackagePage -Name 'CloudDevices'
-    $ActionColumns = @(ConvertTo-RunPackageColumn -Definition ([ordered] @{
-                name = 'Text|Device'; action = 'Text|Action'; result = 'Text|Result'; actionAt = 'DateTime|When'; details = 'Text|Details'; reason = 'Text|Why it was selected'
-                operatingSystem = 'Text|Operating system'; owner = 'Text|Owner'; intuneUser = 'Text|Intune user'; entraLastSeen = 'DateTime|Last seen in Entra ID'; intuneLastSeen = 'DateTime|Last seen in Intune'
+    $ActionFilters = 'result', 'action', 'operatingSystem'
+    $DecisionTones = [ordered] @{ 'Protected' = 'Info' }
+    $ResultTones = [ordered] @{}
+    foreach ($Stage in $Stages.Keys) {
+        $DecisionTones[$Stages[$Stage].Name] = 'Warning'
+        foreach ($Result in 'Completed', 'Failed', 'Skipped', 'WhatIf preview') { $ResultTones["$($Stages[$Stage].Name): $Result"] = $Style.ResultTones[$Result] }
+    }
+    $HistoryRows.Reverse()
+    $ActionColumns = @(ConvertTo-RunPackageColumn -Tones @{ result = $Style.ResultTones } -Definition ([ordered] @{
+                name = 'Text|Device'; action = 'Text|Action'; result = 'Text|Result'; actionAt = 'DateTime|When'; details = 'Text|Details'; reason = 'Text|Why it was selected'; entraLastSeen = 'DateTime|Last seen in Entra ID'; intuneLastSeen = 'DateTime|Last seen in Intune'
+                operatingSystem = 'Text|Operating system'; owner = 'Text|Owner'; intuneUser = 'Text|Intune user'
                 entraObjectId = 'Text|Entra object ID'; entraDeviceId = 'Text|Entra device ID'; intuneDeviceId = 'Text|Intune device ID'; autopilotDeviceId = 'Text|Autopilot identity ID'
             }))
     @{
@@ -230,30 +249,43 @@ function Get-CloudDeviceRunPackage {
                 }
             }
         )
-        Dataset    = @(
-            @{
-                Key = 'devices'; Title = 'Cloud devices'; Description = 'Every device the run read, with the values it was judged by, the decision and the reason.'
-                Columns = @(ConvertTo-RunPackageColumn -Definition ([ordered] @{
-                            name = 'Text|Device'; decision = 'Text|Decision'; reason = 'Text|Reason'; result = 'Text|Result in this run'; enabled = 'Boolean|Enabled'
-                            entraLastSeen = 'DateTime|Last seen in Entra ID'; entraLastSeenDays = 'Number|Days since seen in Entra ID'; intuneLastSeen = 'DateTime|Last seen in Intune'; intuneLastSeenDays = 'Number|Days since seen in Intune'
-                            registered = 'DateTime|Registered'; registeredDays = 'Number|Days since registration'; pendingAction = 'Text|Pending after'; source = 'Text|Found in'; operatingSystem = 'Text|Operating system'; operatingSystemVersion = 'Text|Operating system version'
-                            joinType = 'Text|Join type'; owner = 'Text|Owner'; intuneUser = 'Text|Intune user'; intuneLink = 'Text|Intune link'; isManaged = 'Boolean|Managed'; isCompliant = 'Boolean|Compliant in Entra ID'; complianceState = 'Text|Intune compliance'; managementAgent = 'Text|Management agent'
-                            autopilotSerialNumber = 'Text|Autopilot serial number'; autopilotLastContact = 'DateTime|Last Autopilot contact'
-                            entraObjectId = 'Text|Entra object ID'; entraDeviceId = 'Text|Entra device ID'; intuneDeviceId = 'Text|Intune device ID'; autopilotDeviceId = 'Text|Autopilot identity ID'
-                        }))
-                Rows = $DeviceRows
-            }
-            @{
-                Key = 'pending-devices'; Title = 'Pending devices'; Description = 'Devices that wait for the next step. Due means that the waiting period is over; the other rules still apply.'
-                Columns = @(ConvertTo-RunPackageColumn -Definition ([ordered] @{
-                            name = 'Text|Device'; nextAction = 'Text|Next step'; dueAt = 'DateTime|Due'; isDue = 'Boolean|Is due'; addedAt = 'DateTime|Added to the list'; daysPending = 'Number|Days on the list'; lastAction = 'Text|Last action'
-                            reason = 'Text|Why it was selected'; operatingSystem = 'Text|Operating system'; owner = 'Text|Owner'; intuneUser = 'Text|Intune user'
-                            entraObjectId = 'Text|Entra object ID'; entraDeviceId = 'Text|Entra device ID'; intuneDeviceId = 'Text|Intune device ID'; autopilotDeviceId = 'Text|Autopilot identity ID'
-                        }))
-                Rows = $PendingRows
-            }
-            @{ Key = 'actions'; Title = 'Actions in this run'; Description = 'What this run did or previewed, with the result and details. Empty for a report-only run.'; Columns = $ActionColumns; Rows = $ActionRows }
-            @{ Key = 'history'; Title = 'History'; Description = "Every stored action of earlier runs and of this run, including previews.$($HistoryKept.Note)"; Columns = $ActionColumns; Rows = $HistoryRows }
-        )
+        Dataset    = @(Select-RunPackageDataset -Dataset @(
+                @{
+                    Key = 'pending-devices'; Title = 'Pending devices'; Description = 'Devices that wait for the next step. Due means that the waiting period is over; the other rules still apply.'
+                    Filters = 'isDue', 'nextAction', 'lastAction', 'operatingSystem'
+                    Columns = @(ConvertTo-RunPackageColumn -Definition ([ordered] @{
+                                name = 'Text|Device'; nextAction = 'Text|Next step'; dueAt = 'DateTime|Due'; isDue = 'Boolean|Is due'; addedAt = 'DateTime|Added to the list'; daysPending = 'Number|Days on the list'; lastAction = 'Text|Last action'
+                                reason = 'Text|Why it was selected'; operatingSystem = 'Text|Operating system'; owner = 'Text|Owner'; intuneUser = 'Text|Intune user'
+                                entraObjectId = 'Text|Entra object ID'; entraDeviceId = 'Text|Entra device ID'; intuneDeviceId = 'Text|Intune device ID'; autopilotDeviceId = 'Text|Autopilot identity ID'
+                            }))
+                    Rows = ConvertTo-RunPackageOrder -Rows $PendingRows -Rank { 0 } -Weight { param($Row) if ($Row['dueAt']) { ($Row['dueAt'] - [DateTime]::new(2000, 1, 1)).TotalMinutes } else { 9999999999 } }
+                }
+                @{
+                    Key = 'actions'; Title = 'Actions in this run'; Description = 'What this run did or previewed, with the result and details. Empty for a report-only run.'
+                    Filters = $ActionFilters; Columns = $ActionColumns
+                    Rows = ConvertTo-RunPackageOrder -Rows $ActionRows -Rank $Style.GetResultRank
+                }
+                @{
+                    Key = 'devices'; Title = 'Cloud devices'; Description = 'Every device the run read, with the values it was judged by, the decision and the reason.'
+                    Filters = 'decision', 'result', 'pendingAction', 'source', 'operatingSystem', 'joinType'
+                    Columns = @(ConvertTo-RunPackageColumn -Tones @{ result = $ResultTones; decision = $DecisionTones } -Definition ([ordered] @{
+                                name = 'Text|Device'; decision = 'Text|Decision'; reason = 'Text|Reason'; result = 'Text|Result in this run'
+                                entraLastSeen = 'DateTime|Last seen in Entra ID'; entraLastSeenDays = 'Number|Days since seen in Entra ID'; intuneLastSeen = 'DateTime|Last seen in Intune'; intuneLastSeenDays = 'Number|Days since seen in Intune'
+                                enabled = 'Boolean|Enabled'; registered = 'DateTime|Registered'; registeredDays = 'Number|Days since registration'; pendingAction = 'Text|Pending after'; source = 'Text|Found in'; operatingSystem = 'Text|Operating system'; operatingSystemVersion = 'Text|Operating system version'
+                                joinType = 'Text|Join type'; owner = 'Text|Owner'; intuneUser = 'Text|Intune user'; intuneLink = 'Text|Intune link'; isManaged = 'Boolean|Managed'; isCompliant = 'Boolean|Compliant in Entra ID'; complianceState = 'Text|Intune compliance'; managementAgent = 'Text|Management agent'
+                                autopilotSerialNumber = 'Text|Autopilot serial number'; autopilotLastContact = 'DateTime|Last Autopilot contact'
+                                entraObjectId = 'Text|Entra object ID'; entraDeviceId = 'Text|Entra device ID'; intuneDeviceId = 'Text|Intune device ID'; autopilotDeviceId = 'Text|Autopilot identity ID'
+                            }))
+                    Rows = ConvertTo-RunPackageOrder -Rows $DeviceRows -Rank {
+                        param($Row)
+                        if ($Row['result'] -match 'Failed') { 0 } elseif ($SelectedDevices.Contains($Row)) { 1 } elseif ($Row['pendingAction']) { 2 } else { 3 }
+                    } -Weight {
+                        param($Row)
+                        $Days = @($Row['entraLastSeenDays'], $Row['intuneLastSeenDays']) | Where-Object { $null -ne $_ } | Sort-Object | Select-Object -First 1
+                        if ($null -eq $Days) { 0 } else { 1000000 - $Days }
+                    }
+                }
+                @{ Key = 'history'; Title = 'History'; Description = "Every stored action of earlier runs and of this run, including previews, newest first.$($HistoryKept.Note)"; Filters = $ActionFilters; Columns = $ActionColumns; Rows = ConvertTo-RunPackageOrder -Rows $HistoryRows -Rank { 0 } -Weight $Style.GetNewestFirst }
+            ))
     }
 }

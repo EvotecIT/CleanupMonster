@@ -26,6 +26,7 @@ function Get-ADComputerRunPackage {
     )
 
     $Now = Get-Date
+    $Style = Get-RunPackageStyle
     $Gaps = [System.Collections.Generic.List[string]]::new()
     $Domains = [System.Collections.Generic.List[string]]::new()
     foreach ($Domain in $Report.Keys) {
@@ -92,7 +93,7 @@ function Get-ADComputerRunPackage {
         $Row['result'] = $Outcome
         $Row['error'] = ConvertTo-RunPackageText -Value (& $GetError $Record $Outcome)
         $Row['actionAt'] = $Record.ActionDate
-        $Row['reason'] = ConvertTo-RunPackageText -Value $Record.SelectionReason
+        $Row['reason'] = ConvertTo-RunPackageText -Value (ConvertTo-RunPackageReason -Value $Record.SelectionReason)
         $Row['operatingSystem'] = ConvertTo-RunPackageText -Value $Record.OperatingSystem
         $Row['lastLogon'] = $Record.LastLogonDate
         $Row['passwordLastSet'] = $Record.PasswordLastSet
@@ -134,7 +135,7 @@ function Get-ADComputerRunPackage {
             $Action = [string] $Computer.Action
             $IsSelected = $Selected.ContainsKey($Action)
             $Reason = if ($IsSelected) {
-                $Computer.SelectionReason
+                ConvertTo-RunPackageReason -Value $Computer.SelectionReason
             } elseif ($Decisions.Contains($Key)) {
                 $Stages = $Decisions[$Key]
                 @(foreach ($Stage in $Stages.Keys) { "${Stage}: $($Stages[$Stage])" }) -join ' '
@@ -210,7 +211,7 @@ function Get-ADComputerRunPackage {
                     $Row['isDue'] = $Row['dueAt'] -le $Now
                 }
             }
-            $Row['reason'] = ConvertTo-RunPackageText -Value $Record.SelectionReason
+            $Row['reason'] = ConvertTo-RunPackageText -Value (ConvertTo-RunPackageReason -Value $Record.SelectionReason)
             $Row['operatingSystem'] = ConvertTo-RunPackageText -Value $Record.OperatingSystem
             $Row['lastLogon'] = $Record.LastLogonDate
             $Row['passwordLastSet'] = $Record.PasswordLastSet
@@ -288,49 +289,65 @@ function Get-ADComputerRunPackage {
         )
     }
 
-    $ActionColumns = @(ConvertTo-RunPackageColumn -Definition ([ordered] @{
-                name = 'Text|Computer'; action = 'Text|Action'; result = 'Text|Result'; actionAt = 'DateTime|When'; error = 'Text|Error'; reason = 'Text|Why it was selected'
-                domain = 'Text|Domain'; operatingSystem = 'Text|Operating system'; lastLogon = 'DateTime|Last logon'; passwordLastSet = 'DateTime|Password last set'
+    $ActionColumns = @(ConvertTo-RunPackageColumn -Tones @{ result = $Style.ResultTones } -Definition ([ordered] @{
+                name = 'Text|Computer'; action = 'Text|Action'; result = 'Text|Result'; actionAt = 'DateTime|When'; error = 'Text|Error'; reason = 'Text|Why it was selected'; lastLogon = 'DateTime|Last logon'; passwordLastSet = 'DateTime|Password last set'
+                domain = 'Text|Domain'; operatingSystem = 'Text|Operating system'
                 organizationalUnit = 'Text|Organizational unit'; distinguishedName = 'Text|Distinguished name'; distinguishedNameAfterMove = 'Text|Distinguished name after the move'; objectGuid = 'Text|Object GUID'
             }))
-    $Package['Dataset'] = @(
-        @{
-            Key = 'computers'; ObjectKind = 'computer'; Title = 'Computers'; Description = 'Every computer the run read, with the values it was judged by, the decision and the reason.'
-            Columns = @(ConvertTo-RunPackageColumn -Definition ([ordered] @{
-                        name = 'Text|Computer'; decision = 'Text|Decision'; reason = 'Text|Reason'; result = 'Text|Result in this run'; enabled = 'Boolean|Enabled'
-                        lastLogon = 'DateTime|Last logon'; lastLogonDays = 'Number|Days since last logon'; passwordLastSet = 'DateTime|Password last set'; passwordAgeDays = 'Number|Password age in days'
-                        onPendingList = 'Boolean|On the pending list'; operatingSystem = 'Text|Operating system'; operatingSystemVersion = 'Text|Operating system version'; domain = 'Text|Domain'; organizationalUnit = 'Text|Organizational unit'
-                        protected = 'Boolean|Protected from accidental deletion'; azureLastSeen = 'DateTime|Last seen in Entra ID'; azureLastSync = 'DateTime|Last synchronized to Entra ID'; azureOwner = 'Text|Entra ID owner'
-                        intuneLastSeen = 'DateTime|Last seen in Intune'; intuneUser = 'Text|Intune user'; jamfLastContact = 'DateTime|Last contact with Jamf'
-                        dnsHostName = 'Text|DNS name'; samAccountName = 'Text|Account name'; managedBy = 'Text|Managed by'; description = 'Text|Description'; servicePrincipalNames = 'Text|Service principal names'
-                        logonCount = 'Number|Logon count'; created = 'DateTime|Created'; changed = 'DateTime|Changed'; distinguishedName = 'Text|Distinguished name'; objectGuid = 'Text|Object GUID'
-                    }))
-            Rows = $ComputerRows
-        }
-        if ($StoreRead) {
-            @{
-                Key = 'pending-computers'; ObjectKind = 'computer'; Title = 'Pending computers'; Description = 'Computers that were disabled or moved and wait for the next step. Due means that the waiting period is over; the other rules still apply.'
-                Columns = @(ConvertTo-RunPackageColumn -Definition ([ordered] @{
-                            name = 'Text|Computer'; nextAction = 'Text|Next step'; dueAt = 'DateTime|Due'; isDue = 'Boolean|Is due'; addedAt = 'DateTime|Added to the list'; daysPending = 'Number|Days on the list'
-                            lastAction = 'Text|Last action'; reason = 'Text|Why it was selected'; domain = 'Text|Domain'; operatingSystem = 'Text|Operating system'; lastLogon = 'DateTime|Last logon'
-                            passwordLastSet = 'DateTime|Password last set'; organizationalUnit = 'Text|Organizational unit'; distinguishedName = 'Text|Distinguished name'; objectGuid = 'Text|Object GUID'
-                        }))
-                Rows = $PendingRows
+    $ActionFilters = 'result', 'action', 'domain'
+    $DecisionRank = @{ Delete = 1; Move = 2; Disable = 3; 'Already disabled' = 4; Keep = 5 }
+    $HistoryRows.Reverse()
+    $Package['Dataset'] = @(Select-RunPackageDataset -Dataset @(
+            if ($StoreRead) {
+                @{
+                    Key = 'pending-computers'; ObjectKind = 'computer'; Title = 'Pending computers'; Description = 'Computers that were disabled or moved and wait for the next step. Due means that the waiting period is over; the other rules still apply.'
+                    Filters = 'isDue', 'nextAction', 'lastAction', 'domain'
+                    Columns = @(ConvertTo-RunPackageColumn -Definition ([ordered] @{
+                                name = 'Text|Computer'; nextAction = 'Text|Next step'; dueAt = 'DateTime|Due'; isDue = 'Boolean|Is due'; addedAt = 'DateTime|Added to the list'; daysPending = 'Number|Days on the list'
+                                lastAction = 'Text|Last action'; reason = 'Text|Why it was selected'; domain = 'Text|Domain'; operatingSystem = 'Text|Operating system'; lastLogon = 'DateTime|Last logon'
+                                passwordLastSet = 'DateTime|Password last set'; organizationalUnit = 'Text|Organizational unit'; distinguishedName = 'Text|Distinguished name'; objectGuid = 'Text|Object GUID'
+                            }))
+                    Rows = ConvertTo-RunPackageOrder -Rows $PendingRows -Rank { 0 } -Weight { param($Row) if ($Row['dueAt']) { ($Row['dueAt'] - [DateTime]::new(2000, 1, 1)).TotalMinutes } else { 9999999999 } }
+                }
             }
-        }
-        @{ Key = 'actions'; ObjectKind = 'computer'; Title = 'Actions in this run'; Description = 'What this run did or previewed, with the result and the error. Empty for a report-only run.'; Columns = $ActionColumns; Rows = $ActionRows }
-        if ($StoreRead) {
-            @{ Key = 'history'; ObjectKind = 'computer'; Title = 'History'; Description = "Every stored action of earlier runs and of this run, including previews.$($HistoryKept.Note)"; Columns = $ActionColumns; Rows = $HistoryRows }
-        }
-        @{
-            Key = 'domains'; Title = 'Domains'; Description = 'Which domains were read, and from which domain controller.'
-            Columns = @(ConvertTo-RunPackageColumn -Definition ([ordered] @{ domain = 'Text|Domain'; status = 'Text|Status'; computers = 'Number|Computers'; server = 'Text|Domain controller'; attempts = 'Number|Query attempts'; error = 'Text|Error' }))
-            Rows = @(foreach ($Domain in $Report.Keys) {
-                    $Row = @{ domain = $Domain; status = [string] $Report[$Domain].QueryStatus; server = $Report[$Domain].Server; attempts = $Report[$Domain].QueryAttempts; error = ConvertTo-RunPackageText -Value $Report[$Domain].QueryError }
-                    if ($Report[$Domain].QueryStatus -eq 'Succeeded') { $Row['computers'] = $Report[$Domain].ComputerCount }
-                    $Row
-                })
-        }
-    )
+            @{
+                Key = 'actions'; ObjectKind = 'computer'; Title = 'Actions in this run'; Description = 'What this run did or previewed, with the result and the error. Empty for a report-only run.'
+                Filters = $ActionFilters; Columns = $ActionColumns
+                Rows = ConvertTo-RunPackageOrder -Rows $ActionRows -Rank $Style.GetResultRank
+            }
+            @{
+                Key = 'computers'; ObjectKind = 'computer'; Title = 'Computers'; Description = 'Every computer the run read, with the values it was judged by, the decision and the reason.'
+                Filters = 'decision', 'result', 'onPendingList', 'protected', 'domain'
+                Columns = @(ConvertTo-RunPackageColumn -Tones @{ result = $Style.ResultTones; decision = @{ Delete = 'Warning'; Move = 'Warning'; Disable = 'Warning' } } -Definition ([ordered] @{
+                            name = 'Text|Computer'; decision = 'Text|Decision'; reason = 'Text|Reason'; result = 'Text|Result in this run'
+                            lastLogon = 'DateTime|Last logon'; lastLogonDays = 'Number|Days since last logon'; passwordLastSet = 'DateTime|Password last set'; passwordAgeDays = 'Number|Password age in days'
+                            enabled = 'Boolean|Enabled'; onPendingList = 'Boolean|On the pending list'; operatingSystem = 'Text|Operating system'; operatingSystemVersion = 'Text|Operating system version'; domain = 'Text|Domain'; organizationalUnit = 'Text|Organizational unit'
+                            protected = 'Boolean|Protected from accidental deletion'; azureLastSeen = 'DateTime|Last seen in Entra ID'; azureLastSync = 'DateTime|Last synchronized to Entra ID'; azureOwner = 'Text|Entra ID owner'
+                            intuneLastSeen = 'DateTime|Last seen in Intune'; intuneUser = 'Text|Intune user'; jamfLastContact = 'DateTime|Last contact with Jamf'
+                            dnsHostName = 'Text|DNS name'; samAccountName = 'Text|Account name'; managedBy = 'Text|Managed by'; description = 'Text|Description'; servicePrincipalNames = 'Text|Service principal names'
+                            logonCount = 'Number|Logon count'; created = 'DateTime|Created'; changed = 'DateTime|Changed'; distinguishedName = 'Text|Distinguished name'; objectGuid = 'Text|Object GUID'
+                        }))
+                Rows = ConvertTo-RunPackageOrder -Rows $ComputerRows -Rank {
+                    param($Row)
+                    if ($Row['result'] -in $FailedResults) { 0 } elseif ($DecisionRank.ContainsKey([string] $Row.decision)) { $DecisionRank[[string] $Row.decision] } else { 6 }
+                } -Weight {
+                    param($Row)
+                    # The computers that were inactive for the longest time first. A computer that never logged on comes before them.
+                    if ($null -eq $Row['lastLogonDays']) { 0 } else { 1000000 - $Row['lastLogonDays'] }
+                }
+            }
+            if ($StoreRead) {
+                @{ Key = 'history'; ObjectKind = 'computer'; Title = 'History'; Description = "Every stored action of earlier runs and of this run, including previews, newest first.$($HistoryKept.Note)"; Filters = $ActionFilters; Columns = $ActionColumns; Rows = ConvertTo-RunPackageOrder -Rows $HistoryRows -Rank { 0 } -Weight $Style.GetNewestFirst }
+            }
+            @{
+                Key = 'domains'; Title = 'Domains'; Description = 'Which domains were read, and from which domain controller.'; Filters = 'status'
+                Columns = @(ConvertTo-RunPackageColumn -Tones @{ status = @{ Failed = 'Danger'; Succeeded = 'Success' } } -Definition ([ordered] @{ domain = 'Text|Domain'; status = 'Text|Status'; computers = 'Number|Computers'; server = 'Text|Domain controller'; attempts = 'Number|Query attempts'; error = 'Text|Error' }))
+                Rows = @(foreach ($Domain in $Report.Keys | Sort-Object -Property { $Report[$_].QueryStatus -eq 'Succeeded' }, { $_ }) {
+                        $Row = @{ domain = $Domain; status = [string] $Report[$Domain].QueryStatus; server = $Report[$Domain].Server; attempts = $Report[$Domain].QueryAttempts; error = ConvertTo-RunPackageText -Value $Report[$Domain].QueryError }
+                        if ($Report[$Domain].QueryStatus -eq 'Succeeded') { $Row['computers'] = $Report[$Domain].ComputerCount }
+                        $Row
+                    })
+            }
+        ))
     $Package
 }
