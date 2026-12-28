@@ -19,11 +19,12 @@ function Get-ADServiceAccountRunPackage {
     $Gaps = [System.Collections.Generic.List[string]]::new()
     $Domains = [System.Collections.Generic.List[string]]::new()
     foreach ($Domain in $Report.Keys) {
+        $HasAccounts = @($Report[$Domain]['Accounts']).Count -gt 0
         if ($Report[$Domain]['QueryError']) {
-            $Gaps.Add((ConvertTo-RunPackageText -Value "Domain $Domain could not be read. $($Report[$Domain]['QueryError'])"))
-        } else {
-            $Domains.Add($Domain)
+            $Problem = if ($HasAccounts) { 'could only be read in part' } else { 'could not be read' }
+            $Gaps.Add((ConvertTo-RunPackageText -Value "Domain $Domain $Problem. $($Report[$Domain]['QueryError'])"))
         }
+        if ($HasAccounts -or -not $Report[$Domain]['QueryError']) { $Domains.Add($Domain) }
     }
 
     $AccountTypes = @{ 'msDS-GroupManagedServiceAccount' = 'Group managed'; 'msDS-ManagedServiceAccount' = 'Standalone managed'; 'msDS-DelegatedManagedServiceAccount' = 'Delegated managed' }

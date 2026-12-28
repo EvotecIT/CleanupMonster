@@ -39,8 +39,11 @@ function Get-InitialADServiceAccounts {
         try {
             $Server = $ForestInformation['QueryServers'][$Domain].HostName[0]
             Write-Color -Text "[i] ", "Getting service accounts for domain ", $Domain, " from ", $Server -Color Yellow, Magenta, Yellow, Magenta
-            $Accounts = Get-ADServiceAccount -Filter * -Server $Server -Properties SamAccountName,Enabled,LastLogonDate,PasswordLastSet,WhenCreated,DistinguishedName,ObjectClass,PrincipalsAllowedToRetrieveManagedPassword |
+            $ReadErrors = $null
+            $Accounts = Get-ADServiceAccount -Filter * -Server $Server -ErrorVariable ReadErrors -Properties SamAccountName,Enabled,LastLogonDate,PasswordLastSet,WhenCreated,DistinguishedName,ObjectClass,PrincipalsAllowedToRetrieveManagedPassword |
                 Select-Object *, @{Name='PrincipalsAllowedToRetrieveManagedPasswordCount';Expression={ Get-ServiceAccountPrincipalCount -Account $_ }}, @{Name='DomainName';Expression={$Domain}}, @{Name='Server';Expression={$Server}}
+            # The query can report an error and still return accounts. They are handled as before, and the error is kept.
+            if ($ReadErrors) { $QueryError = [string] @($ReadErrors)[0] }
         } catch {
             $Accounts = @()
             $QueryError = $_.Exception.Message

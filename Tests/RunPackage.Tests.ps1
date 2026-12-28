@@ -297,6 +297,22 @@ Describe 'Run packages of the cleanup commands' {
             $Package.Scope | Should -Be @('contoso.com')
             $Package.Gap | Should -Match 'emea.contoso.com could not be read'
         }
+
+        It 'handles the accounts it got and names the problem when a query <Case>' -ForEach @(
+            @{ Case = 'returns only a part'; Returned = 1; Gap = 'could only be read in part' }
+            @{ Case = 'returns nothing but an error'; Returned = 0; Gap = 'could not be read' }
+        ) {
+            Mock Get-ADServiceAccount {
+                if ($Returned) { [PSCustomObject] @{ Name = 'gmsa-part'; SamAccountName = 'gmsa-part$'; DistinguishedName = 'CN=gmsa-part,DC=emea'; Enabled = $true; ObjectClass = 'msDS-GroupManagedServiceAccount'; LastLogonDate = (Get-Date).AddDays(-200) } }
+                Write-Error 'The size limit was exceeded.'
+            } -ParameterFilter { $Server -eq 'dc1.emea.contoso.com' }
+
+            $null = Invoke-ADServiceAccountsCleanup @Cleanup -ErrorAction SilentlyContinue
+
+            $Disabled | Should -HaveCount (1 + $Returned)
+            $Package.Rows['service-accounts'] | Should -HaveCount (2 + $Returned)
+            $Package.Gap | Should -Match "emea.contoso.com $Gap.*The size limit was exceeded"
+        }
     }
 
     Context 'Invoke-ADSIDHistoryCleanup' {
