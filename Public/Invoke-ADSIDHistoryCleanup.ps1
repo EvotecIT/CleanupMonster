@@ -313,6 +313,10 @@
     $Export['RemoveLimitSID'] = $RemoveLimitSID
     $Export['RemoveLimitObject'] = $RemoveLimitObject
 
+    if ($RunPackagePath) {
+        $RunPackageObjectGuids = Get-SIDHistoryObjectGuid -Objects $Output['All'] -ForestInformation $ForestInformation
+    }
+
     if (-not $ReportOnly) {
         # Process the collected objects for SID removal
         Remove-ADSIDHistory -ObjectsToProcess $ObjectsToProcess -Export $Export -RemoveLimitSID $RemoveLimitSID -LogPath $LogPath
@@ -340,16 +344,16 @@
     if ($RunPackagePath) {
         # Written before the HTML report, so a problem with the report can't lose the data of the run.
         $SIDHistoryRunPackageSplat = @{
-            Output            = $Output
-            ForestInformation = $ForestInformation
-            ObjectsToProcess  = $ObjectsToProcess
-            Decisions         = $RunPackageDecisions
-            CurrentRun        = $Export['CurrentRun']
-            History           = $Export['History']
-            RunMode           = $RunPackageMode
-            LimitReached      = $Export['ObjectCollectionLimitReached']
-            ReadErrors        = $SIDHistoryErrors
-            Started           = $RunStarted
+            Output           = $Output
+            ObjectGuids      = $RunPackageObjectGuids
+            ObjectsToProcess = $ObjectsToProcess
+            Decisions        = $RunPackageDecisions
+            CurrentRun       = $Export['CurrentRun']
+            History          = $Export['History']
+            RunMode          = $RunPackageMode
+            LimitReached     = $Export['ObjectCollectionLimitReached']
+            ReadErrors       = $SIDHistoryErrors
+            Started          = $RunStarted
         }
         $Export['RunPackage'] = Save-CleanupRunPackage @RunPackageSplat -Content { Get-ADSIDHistoryRunPackage @SIDHistoryRunPackageSplat }
     }

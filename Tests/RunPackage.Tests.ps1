@@ -289,7 +289,10 @@ Describe 'Run packages of the cleanup commands' {
                 }
                 [ordered] @{ All = $Objects; DomainSIDs = @{ $Known = [PSCustomObject] @{ Domain = 'fabrikam.com'; Type = 'Trust' } }; $Known = $Objects; $Unknown = $Objects }
             }
-            Mock Get-ADObject { [PSCustomObject] @{ DistinguishedName = 'CN=User1,DC=contoso,DC=com'; ObjectGUID = $ComputerGuid } } -ParameterFilter { $LDAPFilter }
+            # An object that lost SID history is not found by this query anymore.
+            $script:Cleaned = $false
+            Mock Set-ADObject { $script:Cleaned = $true }
+            Mock Get-ADObject { if (-not $script:Cleaned) { [PSCustomObject] @{ DistinguishedName = 'CN=User1,DC=contoso,DC=com'; ObjectGUID = $ComputerGuid } } } -ParameterFilter { $LDAPFilter }
             Mock Get-ADObject { [PSCustomObject] @{ SIDHistory = $null } } -ParameterFilter { $Identity }
             $Cleanup = @{ IncludeType = 'External'; DataStorePath = $Store; ReportPath = 'TestDrive:\Report.html'; RunPackagePath = 'TestDrive:\Packages' }
         }
@@ -307,6 +310,8 @@ Describe 'Run packages of the cleanup commands' {
             $Package.Figures['entries-removed'] | Should -Be 1
             $Package.Figures['to-remove'] | Should -Be 2
             $Package.Findings['sid-history-to-remove'] | Should -Be @('User2')
+            # Its entry from an unknown domain was not selected, so it is still there.
+            $Package.Findings['sid-history-unknown-domain'] | Should -Be @('User1')
             $Package.Rows['actions'].result | Should -Be @('Completed', 'Failed')
             $Package.Rows['sid-domains'].type | Should -Contain 'External'
         }
@@ -319,6 +324,16 @@ Describe 'Run packages of the cleanup commands' {
 
             $Package.State | Should -Be 'Completed'
             $Package.Gap | Should -Match 'data store could not be saved'
+        }
+
+        It 'does not count an entry that is still present after the removal' {
+            Mock Get-ADObject { [PSCustomObject] @{ SIDHistory = @("$Known-1001") } } -ParameterFilter { $Identity -like 'CN=User1*' }
+
+            $null = Invoke-ADSIDHistoryCleanup @Cleanup -RemoveLimitSID 10 -RemoveLimitObject 10
+
+            $Package.Figures['entries-removed'] | Should -Be 1
+            $Package.Figures['failed'] | Should -Be 1
+            $Package.Findings['sid-history-to-remove'] | Should -Be @('User1')
         }
 
         It 'says when the inventory was incomplete' {

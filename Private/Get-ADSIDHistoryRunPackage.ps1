@@ -6,7 +6,8 @@ function Get-ADSIDHistoryRunPackage {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][System.Collections.IDictionary] $Output,
-        [Parameter(Mandatory)][System.Collections.IDictionary] $ForestInformation,
+        # The result of Get-SIDHistoryObjectGuid.
+        [Parameter(Mandatory)][System.Collections.IDictionary] $ObjectGuids,
         [AllowNull()][object] $ObjectsToProcess,
         [System.Collections.IDictionary] $Decisions = @{},
         [AllowNull()][object] $CurrentRun,
@@ -24,19 +25,9 @@ function Get-ADSIDHistoryRunPackage {
         if ($SeenErrors.Add($Message)) { $Gaps.Add($Message) }
     }
 
-    # The inventory has no object GUID, so it is read here once per domain. The key is the distinguished name.
-    $Guids = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($Message in $ObjectGuids.Errors) { $Gaps.Add((ConvertTo-RunPackageText -Value $Message)) }
+    $Guids = $ObjectGuids.Guids
     $Objects = @($Output['All'] | Where-Object { $null -ne $_ })
-    foreach ($Domain in @($Objects.Domain | Select-Object -Unique)) {
-        try {
-            $Server = $ForestInformation['QueryServers'][$Domain].HostName[0]
-            foreach ($Entry in Get-ADObject -LDAPFilter '(sidHistory=*)' -Server $Server -ErrorAction Stop) {
-                if ($Entry.ObjectGUID) { $Guids[[string] $Entry.DistinguishedName] = ([guid] $Entry.ObjectGUID).ToString('D') }
-            }
-        } catch {
-            $Gaps.Add((ConvertTo-RunPackageText -Value "The object GUIDs of domain $Domain could not be read. $($_.Exception.Message)"))
-        }
-    }
     $GetGuid = {
         param([string] $DistinguishedName)
         $Guid = $null
@@ -58,10 +49,14 @@ function Get-ADSIDHistoryRunPackage {
     $Removed = 0
     $FailedActions = 0
     $RemovedPerObject = @{}
+    $RemovedSids = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $NewActionRow = {
         param([PSObject] $Record, [string] $Sid)
         $Result = switch ([string] $Record.ActionStatus) {
-            'Success' { if ($Record.VerificationError) { 'Completed with issue' } else { 'Completed' } }
+            'Success' {
+                # Remove-ADSIDHistory checks each entry after its removal. An entry that is still there was not removed.
+                if ($Record.VerificationError -like '*is still present after the removal call*') { 'Failed' } elseif ($Record.VerificationError) { 'Completed with issue' } else { 'Completed' }
+            }
             'Failed' { 'Failed' }
             'WhatIf' { 'WhatIf preview' }
             'Skipped' { 'Skipped' }
@@ -84,7 +79,7 @@ function Get-ADSIDHistoryRunPackage {
         $Row = & $NewActionRow $Record ([string] $Record.SIDAttempted)
         $ActionRows.Add($Row)
         $Key = [string] $Record.ObjectDN
-        if ($Row.result -in $DoneResults) { $Removed++; $RemovedPerObject[$Key] = 1 + [int] $RemovedPerObject[$Key] }
+        if ($Row.result -in $DoneResults) { $Removed++; $RemovedPerObject[$Key] = 1 + [int] $RemovedPerObject[$Key]; $null = $RemovedSids.Add("$($Row.sid)|$Key") }
         if ($Row.result -in $FailedResults) {
             $FailedActions++
             if (-not $FailedObjects.Contains($Key)) {
@@ -148,7 +143,7 @@ function Get-ADSIDHistoryRunPackage {
         $ObjectRows.Add($Row)
         $Item = @{ Name = $Row.name; Kind = $(if ($Row.objectType) { $Row.objectType } else { 'directory object' }); ObjectGuid = $Row.objectGuid; Domain = $Row.domain; Reason = $Row.reason }
         if ($ToRemove -gt $Row.entriesRemoved) { $Waiting.Add($Item) }
-        elseif ($Row.unknownEntries -gt $Row.entriesRemoved) { $Unselected.Add($Item) }
+        elseif ($Object.Unknown | Where-Object { $_ -and -not $RemovedSids.Contains("$_|$Key") }) { $Unselected.Add($Item) }
     }
 
     $SidDomainRows = [System.Collections.Generic.List[object]]::new()
