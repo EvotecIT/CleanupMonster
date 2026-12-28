@@ -175,6 +175,18 @@ Describe 'Run packages of the cleanup commands' {
             $Package.Findings['computers-to-disable'] | Should -Be @('REMOTE')
         }
 
+        It 'does not call a disable and move complete when the domain has no target for the move' {
+            $null = Invoke-ADComputersCleanup @Cleanup -DisableAndMove -DisableMoveTargetOrganizationalUnit @{ 'contoso.com' = 'OU=Computers,DC=contoso,DC=com' } -DisableLimit 0 -RunPackagePath 'TestDrive:\Packages'
+
+            $Row = $Package.Rows['actions'] | Where-Object { $_.name -eq 'REMOTE' }
+            $Row.action | Should -Be 'Disable and move'
+            $Row.result | Should -Be 'Partially completed'
+            $Row.error | Should -Be 'It was disabled but not moved.'
+            ($Package.Rows['history'] | Where-Object { $_.name -eq 'REMOTE' }).result | Should -Be 'Partially completed'
+            $Package.Findings['computer-cleanup-failed'] | Should -Contain 'REMOTE'
+            $Package.Findings['computers-to-disable'] | Should -Contain 'REMOTE'
+        }
+
         It 'does not count a preview as a change' {
             $null = Invoke-ADComputersCleanup @Cleanup -DisableLimit 0 -WhatIfDisable -WhatIfDelete -RunPackagePath 'TestDrive:\Packages'
 
@@ -394,6 +406,22 @@ Describe 'Run packages of the cleanup commands' {
 
             $Package.State | Should -Be 'Completed'
             $Package.Gap | Should -Match 'data store could not be saved'
+        }
+
+        It 'names the next step a pending <State> device can take after <Action>' -ForEach @(
+            @{ State = 'IntuneOnly'; Action = 'Retire'; Enabled = $null; Next = 'Delete'; Days = 30 }
+            @{ State = 'Matched'; Action = 'Retire'; Enabled = $true; Next = 'Disable'; Days = 10 }
+            @{ State = 'Matched'; Action = 'Retire'; Enabled = $false; Next = 'Delete'; Days = 30 }
+            @{ State = 'EntraOnly'; Action = 'Disable'; Enabled = $true; Next = $null }
+        ) {
+            @{ PendingActions = [ordered] @{ 'entra:object-GONE' = [PSCustomObject] @{ Name = 'PHONE-GONE'; EntraDeviceObjectId = 'object-GONE'; RecordState = $State; Enabled = $Enabled; Action = $Action; ActionStatus = 'True'; ActionDate = $PendingSince } }; History = @() } | Export-Clixml -LiteralPath $Store
+            $Cleanup.DisableListProcessedMoreThan = 10
+
+            $null = Invoke-CloudDevicesCleanup @Cleanup -DeleteIncludeIntuneOnly -ReportOnly
+
+            $Pending = $Package.Rows['pending-devices'][0]
+            $Pending.nextAction | Should -Be $Next
+            $Pending.dueAt | Should -Be $(if ($Next) { $PendingSince.AddDays($Days) })
         }
 
         It 'exports the result of a live run' {

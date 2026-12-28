@@ -51,6 +51,14 @@ function Get-ADComputerRunPackage {
         }
     }
 
+    # A move that never started leaves no trace on the record, so this run goes by its own setting. Stored records have
+    # only their properties.
+    $IsDisableAndMove = {
+        param([PSObject] $Record)
+        if ([string] $Record.Action -ne 'Disable') { return $false }
+        if ($Record.ActionDate -is [DateTime] -and $Record.ActionDate -ge $Started) { return $DisableAndMove }
+        $null -ne $Record.PSObject.Properties['MoveActionResult']
+    }
     $GetOutcome = {
         param([PSObject] $Record)
         # Records saved by older versions have only the status and the error, not whether each step was attempted.
@@ -62,8 +70,7 @@ function Get-ADComputerRunPackage {
                 default { return 'Unknown result' }
             }
         }
-        $Composite = $null -ne $Record.PSObject.Properties['MoveActionResult']
-        (Get-ADComputerReportOutcome -Computer $Record -DisableAndMove:$Composite).Label
+        (Get-ADComputerReportOutcome -Computer $Record -DisableAndMove:(& $IsDisableAndMove $Record)).Label
     }
     $GetError = {
         param([PSObject] $Record, [string] $Outcome)
@@ -71,6 +78,8 @@ function Get-ADComputerRunPackage {
             ([string] $Record.ActionComment).Trim()
         } elseif ($Outcome -eq 'Skipped' -and $Record.ProtectedFromAccidentalDeletion) {
             'It is protected from accidental deletion, so nothing was done.'
+        } elseif ($Outcome -eq 'Partially completed' -and [string] $Record.DisableActionResult -eq 'True') {
+            'It was disabled but not moved.'
         }
     }
     $GetIdentity = {
@@ -89,7 +98,7 @@ function Get-ADComputerRunPackage {
         param([PSObject] $Record)
         $Outcome = & $GetOutcome $Record
         $Row = & $GetIdentity $Record
-        $Row['action'] = if ($Record.Action -eq 'Disable' -and $Record.PSObject.Properties['MoveActionResult']) { 'Disable and move' } else { [string] $Record.Action }
+        $Row['action'] = if (& $IsDisableAndMove $Record) { 'Disable and move' } else { [string] $Record.Action }
         $Row['result'] = $Outcome
         $Row['error'] = ConvertTo-RunPackageText -Value (& $GetError $Record $Outcome)
         $Row['actionAt'] = $Record.ActionDate

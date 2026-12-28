@@ -157,10 +157,21 @@ function Get-CloudDeviceRunPackage {
             $Row = [ordered] @{ name = & $GetName $Record }
             if ($AddedAt) {
                 $Row['daysPending'] = (New-TimeSpan -Start $AddedAt -End $Now).Days
-                $NextAction, $WaitDays = if ($Action -eq 'Retire' -and $Disable -and $null -ne $DisableOnlyIf.ListProcessedMoreThan) {
-                    'Disable', $DisableOnlyIf.ListProcessedMoreThan
-                } elseif ($Action -in 'Disable', 'StageDelete' -and $Delete -and $null -ne $DeleteOnlyIf.ListProcessedMoreThan) {
-                    'Delete', $DeleteOnlyIf.ListProcessedMoreThan
+                # The same limits as in Get-CloudDevicesToProcess: only an enabled Entra record can be disabled, and
+                # it has to be disabled before it can be deleted.
+                $NextStage = if ($Action -notin 'Retire', 'Disable', 'StageDelete') {
+                    $null
+                } elseif ($Action -eq 'Retire' -and $Record.RecordState -ne 'IntuneOnly' -and $Record.Enabled -ne $false) {
+                    if ($Disable) { @{ Name = 'Disable'; Rules = $DisableOnlyIf } }
+                } elseif ($Delete) {
+                    @{ Name = 'Delete'; Rules = $DeleteOnlyIf }
+                }
+                $NextAction = $null
+                if ($NextStage -and $null -ne $NextStage.Rules.ListProcessedMoreThan -and
+                    ($Record.RecordState -ne 'IntuneOnly' -or $NextStage.Rules.IncludeIntuneOnly) -and
+                    ($Record.RecordState -ne 'EntraOnly' -or $NextStage.Rules.IncludeEntraOnly)) {
+                    $NextAction = $NextStage.Name
+                    $WaitDays = $NextStage.Rules.ListProcessedMoreThan
                 }
                 if ($NextAction) {
                     $Row['nextAction'] = $NextAction
