@@ -288,6 +288,18 @@ function Invoke-CloudDevicesCleanup {
     Stops processing if the Intune inventory count is below this value.
     Use this as a guard against partial Graph inventory responses.
 
+    .PARAMETER RunPackagePath
+    Folder for run packages. When set, the data behind the report is written there as a run package, which TestimoX Service
+    can import. It is also written for report-only and WhatIf runs, and includes
+    the pending actions and the history from DataStorePath.
+    All cleanup commands can use the same folder. A failed export is reported and never changes the cleanup.
+    By default no package is written.
+
+    .EXAMPLE
+    Invoke-CloudDevicesCleanup -Disable -DisableLastSeenEntraMoreThan 180 -ReportOnly -RunPackagePath 'C:\RunPackages' -Suppress
+
+    Changes nothing, and saves the data of the run for TestimoX Service.
+
     .EXAMPLE
     Invoke-CloudDevicesCleanup -Retire -ReportOnly -ShowHTML
 
@@ -413,8 +425,11 @@ function Invoke-CloudDevicesCleanup {
         [switch] $Online,
         [string] $ReportPath,
         [nullable[int]] $SafetyEntraLimit,
-        [nullable[int]] $SafetyIntuneLimit
+        [nullable[int]] $SafetyIntuneLimit,
+        [string] $RunPackagePath
     )
+
+    $RunStarted = Get-Date
 
     if ($WhatIfPreference) {
         if (-not $PSBoundParameters.ContainsKey('WhatIfRetire')) {
@@ -448,7 +463,19 @@ function Invoke-CloudDevicesCleanup {
     Write-Color -Text '[i] ', 'Started process of cleaning up stale cloud devices' -Color Yellow, White
     Write-Color -Text '[i] ', 'Executed by: ', $Env:USERNAME -Color Yellow, White, Green
 
+    $RunPackageMode = if (-not $ReportOnly -and -not $WhatIfPreference -and (($Retire -and -not $WhatIfRetire) -or ($Disable -and -not $WhatIfDisable) -or ($StageDisabledForDelete -and -not $WhatIfStageDelete) -or ($Delete -and -not $WhatIfDelete) -or ($RemoveAutopilotIdentity -and -not $WhatIfRemoveAutopilotIdentity))) { 'Applied' } else { 'PlanAndReport' }
+    $RunPackageSplat = @{
+        Path           = $RunPackagePath
+        Started        = $RunStarted
+        ProductVersion = $MyInvocation.MyCommand.Version
+    }
+    $RunPackageFailureSplat = @{
+        RunMode = $RunPackageMode
+        Page    = 'CloudDevices'
+    }
+
     if (-not (Assert-CloudDeviceCleanupSettings)) {
+        if ($RunPackagePath) { $null = Save-CleanupRunPackage @RunPackageSplat -Content { Get-FailedRunPackage @RunPackageFailureSplat -Reason 'The cleanup settings are not valid.' } }
         return
     }
 
@@ -460,6 +487,7 @@ function Invoke-CloudDevicesCleanup {
 
     if (-not $Retire -and -not $Disable -and -not $processStageDisabledForDelete -and -not $Delete -and -not $RemoveAutopilotIdentity) {
         Write-Color -Text '[i] ', 'No action can be taken. You need to enable Retire, Disable, StageDisabledForDelete, Delete or RemoveAutopilotIdentity.' -Color Yellow, Red
+        if ($RunPackagePath) { $null = Save-CleanupRunPackage @RunPackageSplat -Content { Get-FailedRunPackage @RunPackageFailureSplat -Reason 'No cleanup action was enabled.' } }
         return
     }
 
@@ -594,6 +622,7 @@ function Invoke-CloudDevicesCleanup {
 
     $processedDevices = Import-CloudDevicesData -DataStorePath $DataStorePath -Export $export
     if ($processedDevices -eq $false) {
+        if ($RunPackagePath) { $null = Save-CleanupRunPackage @RunPackageSplat -Content { Get-FailedRunPackage @RunPackageFailureSplat -Reason 'The list of processed cloud devices could not be read.' } }
         return
     }
 
@@ -621,6 +650,7 @@ function Invoke-CloudDevicesCleanup {
     $initialCloudDeviceParameters.Statistics = [ref] $sourceStatistics
     $allDevices = Get-InitialCloudDevices @initialCloudDeviceParameters
     if ($allDevices -eq $false) {
+        if ($RunPackagePath) { $null = Save-CleanupRunPackage @RunPackageSplat -Content { Get-FailedRunPackage @RunPackageFailureSplat -Reason 'Entra ID or Intune could not be read, or returned fewer devices than the safety limit.' } }
         return
     }
     $includedOs = if ($primaryIncludeOperatingSystem.Count) { $primaryIncludeOperatingSystem -join ',' } else { 'Any' }
@@ -647,6 +677,7 @@ function Invoke-CloudDevicesCleanup {
         $autopilotSourceStatistics = $null
         $autopilotRemovalDevices = Get-InitialCloudDevices -SafetyEntraLimit $SafetyEntraLimit -SafetyIntuneLimit $SafetyIntuneLimit -IncludeJoinType $autopilotRemovalIncludeJoinType -IncludeOperatingSystem $autopilotRemovalIncludeOperatingSystem -ExcludeOperatingSystem $ExcludeOperatingSystem -IncludeOperatingSystemVersion $IncludeOperatingSystemVersion -ExcludeOperatingSystemVersion $ExcludeOperatingSystemVersion -IncludeUnknownOperatingSystem:$IncludeUnknownOperatingSystem -IncludeUnknownOperatingSystemVersion:$IncludeUnknownOperatingSystemVersion -Exclusions $Exclusions -IncludeAutopilotInventory -IncludeDuplicateNameProtectionInventory:$PreserveDuplicateDeviceNames -LogPath $LogPath -Statistics ([ref] $autopilotSourceStatistics)
         if ($autopilotRemovalDevices -eq $false) {
+            if ($RunPackagePath) { $null = Save-CleanupRunPackage @RunPackageSplat -Content { Get-FailedRunPackage @RunPackageFailureSplat -Reason 'The devices for Autopilot removal could not be read, or were fewer than the safety limit.' } }
             return
         }
         if ($autopilotSourceStatistics) {
@@ -815,6 +846,7 @@ function Invoke-CloudDevicesCleanup {
         try {
             $export | Export-Clixml -LiteralPath $DataStorePath -Encoding Unicode -WhatIf:$false -ErrorAction Stop
         } catch {
+            $RunPackageSplat['DataStoreError'] = $_.Exception.Message
             Write-Color -Text '[-] Exporting processed cloud device list failed. Error: ', $_.Exception.Message -Color Yellow, Red
         }
     }
@@ -846,6 +878,23 @@ function Invoke-CloudDevicesCleanup {
         $reportScopeConfiguration['Separate Autopilot included OS'] = @($autopilotRemovalIncludeOperatingSystem) -join ', '
     }
     $reportCandidates = @((@($devicesToRetire) + @($devicesToDisable) + $stageDeleteReportCandidates + @($devicesToDelete) + @($devicesToRemoveAutopilotIdentity)) | Where-Object { $null -ne $_ })
+    if ($RunPackagePath) {
+        # Written before the HTML report, so a problem with the report can't lose the data of the run.
+        $CloudRunPackageSplat = @{
+            Devices            = $reportDevices
+            CandidateDevices   = $reportCandidates
+            SelectionDecisions = $selectionDecisions
+            Export             = $export
+            CandidateTotals    = $reportStatistics.CandidateTotals
+            RunMode            = $RunPackageMode
+            DisableOnlyIf      = $disableOnlyIf
+            DeleteOnlyIf       = $deleteOnlyIf
+            Disable            = $Disable.IsPresent
+            Delete             = $Delete.IsPresent
+            Started            = $RunStarted
+        }
+        $RunPackageResult = Save-CleanupRunPackage @RunPackageSplat -Content { Get-CloudDeviceRunPackage @CloudRunPackageSplat }
+    }
     New-HTMLProcessedCloudDevices -Export $export -Devices $reportDevices -PrimaryDeviceCount $allDevices.Count -CandidateDevices $reportCandidates -SelectionDecisions $selectionDecisions -Statistics $reportStatistics -ActionConfiguration $reportActionConfiguration -ScopeConfiguration $reportScopeConfiguration -FilePath $ReportPath -Online:$Online -ShowHTML:$ShowHTML -LogFile $LogPath
 
     Write-Color -Text '[i] ', 'Finished process of cleaning up stale cloud devices' -Color Green
@@ -860,6 +909,7 @@ function Invoke-CloudDevicesCleanup {
         ) | Where-Object Enabled | ForEach-Object {
             Add-Member -InputObject $_ -MemberType NoteProperty -Name Mode -Value $(if ($ReportOnly) { 'Report only' } elseif ($WhatIfPreference -or $_.Preview) { 'WhatIf' } else { 'Live' }) -PassThru
         }
+        if ($RunPackagePath) { $export.RunPackage = $RunPackageResult }
         $export.EmailBody = New-EmailBodyCloudDevices -CurrentRun $export.CurrentRun -StageConfiguration $emailStages
         $export
     }

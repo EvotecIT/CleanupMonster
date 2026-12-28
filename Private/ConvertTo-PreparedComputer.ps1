@@ -89,6 +89,9 @@ function ConvertTo-PreparedComputer {
                 'TimeOnPendingList'          = $null
                 'TimeToLeavePendingList'     = $null
             }
+            if ($Computer.PSObject.Properties['ObjectGuid']) {
+                $DataEnd['ObjectGuid'] = $Computer.ObjectGuid
+            }
             if ($IncludeAzureAD -and $IncludeIntune -and $IncludeJamf) {
                 $Data = $DataStart + $DataAzureAD + $DataIntune + $DataJamf + $DataEnd
             } elseif ($IncludeAzureAD -and $IncludeIntune) {
