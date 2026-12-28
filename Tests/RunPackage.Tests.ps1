@@ -7,6 +7,7 @@ BeforeAll {
     # Everything that would reach a directory, a tenant, the event log or a browser is replaced.
     function Write-Color { param([Parameter(Position = 0)] $Text, $Color, $LogFile, $StartSpaces) $script:LogLines += , (@($Text) -join '') }
     function Set-LoggingCapabilities {}
+    function Set-ReportingCapabilities {}
     function Get-GitHubVersion { '0.0.0' }
     function Write-EVXEvent {}
     function Assert-InitialSettings { $true }
