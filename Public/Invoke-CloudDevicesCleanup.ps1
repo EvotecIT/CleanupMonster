@@ -846,6 +846,7 @@ function Invoke-CloudDevicesCleanup {
         try {
             $export | Export-Clixml -LiteralPath $DataStorePath -Encoding Unicode -WhatIf:$false -ErrorAction Stop
         } catch {
+            $RunPackageSplat['DataStoreError'] = $_.Exception.Message
             Write-Color -Text '[-] Exporting processed cloud device list failed. Error: ', $_.Exception.Message -Color Yellow, Red
         }
     }

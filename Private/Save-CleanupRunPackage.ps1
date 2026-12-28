@@ -12,12 +12,17 @@ function Save-CleanupRunPackage {
         [Parameter(Mandatory)][string] $Path,
         [Parameter(Mandatory)][DateTime] $Started,
         [string] $ProductVersion,
+        # Set when the run did its work but could not save the data store.
+        [string] $DataStoreError,
         [Parameter(Mandatory)][scriptblock] $Content
     )
 
     try {
         $ErrorActionPreference = 'Stop'
         $PackageSplat = & $Content
+        if ($DataStoreError) {
+            $PackageSplat['Gap'] = @($PackageSplat['Gap'] | Where-Object { $_ }) + (ConvertTo-RunPackageText -Value "The data store could not be saved, so the next run will not know the pending objects and history of this run. $DataStoreError")
+        }
         if ($ProductVersion -and $ProductVersion -ne '0.0') { $PackageSplat['ProductVersion'] = $ProductVersion }
         # The importer sets the size it accepts, so a large package is written and reported instead of lost.
         $Package = Export-RunPackage -Path $Path -Started $Started -MaximumSizeMB 2048 @PackageSplat

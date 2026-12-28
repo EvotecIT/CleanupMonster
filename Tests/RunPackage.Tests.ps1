@@ -188,6 +188,15 @@ Describe 'Run packages of the cleanup commands' {
             @($LogLines | Where-Object { $_ -match 'could not be saved.*The disk is full' }) | Should -HaveCount 1
         }
 
+        It 'stays completed and names the problem when the data store cannot be saved' {
+            Set-ItemProperty -LiteralPath $Store -Name IsReadOnly -Value $true
+
+            $null = Invoke-ADComputersCleanup @Cleanup -RunPackagePath 'TestDrive:\Packages'
+
+            $Package.State | Should -Be 'Completed'
+            $Package.Gap | Should -Match 'data store could not be saved'
+        }
+
         It 'asks for nothing more and returns nothing more without the parameter' {
             $Result = Invoke-ADComputersCleanup @Cleanup -ReportOnly
 
@@ -302,6 +311,16 @@ Describe 'Run packages of the cleanup commands' {
             $Package.Rows['sid-domains'].type | Should -Contain 'External'
         }
 
+        It 'stays completed and names the problem when the data store cannot be saved' {
+            @{ History = @() } | Export-Clixml -LiteralPath $Store
+            Set-ItemProperty -LiteralPath $Store -Name IsReadOnly -Value $true
+
+            $null = Invoke-ADSIDHistoryCleanup @Cleanup
+
+            $Package.State | Should -Be 'Completed'
+            $Package.Gap | Should -Match 'data store could not be saved'
+        }
+
         It 'says when the inventory was incomplete' {
             Mock Get-WinADSIDHistory {
                 $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([Exception]::new('Unable to contact the server.'), 'Unreachable', 'ConnectionError', $null))
@@ -343,6 +362,15 @@ Describe 'Run packages of the cleanup commands' {
             $Package.Rows['pending-devices'][0].dueAt | Should -Be $PendingSince.AddDays(30)
             $Package.History[0].Values['disabled'] | Should -Be 1
             $Package.Findings['cloud-devices-to-disable'] | Should -Be @('PHONE-OLD')
+        }
+
+        It 'stays completed and names the problem when the data store cannot be saved' {
+            Set-ItemProperty -LiteralPath $Store -Name IsReadOnly -Value $true
+
+            $null = Invoke-CloudDevicesCleanup @Cleanup -Confirm:$false
+
+            $Package.State | Should -Be 'Completed'
+            $Package.Gap | Should -Match 'data store could not be saved'
         }
 
         It 'exports the result of a live run' {
