@@ -412,6 +412,17 @@
     Stop is the safe default and suppresses all mutations while still producing an incomplete report.
     ContinueSuccessfulDomains explicitly allows actions for successfully inventoried domains only.
 
+    .PARAMETER RunPackagePath
+    Folder for run packages. When set, the data behind the report is written there as a run package, which TestimoX Service
+    can import. It is also written for report-only and WhatIf runs, and then it reads
+    the pending list and the history from DataStorePath without changing them.
+    All cleanup commands can use the same folder. A failed export is reported and never changes the cleanup.
+    By default no package is written.
+
+    .EXAMPLE
+    # Report only, and save the data for TestimoX Service. Nothing is changed in Active Directory.
+    Invoke-ADComputersCleanup -Disable -Delete -DeleteListProcessedMoreThan 60 -ReportOnly -RunPackagePath 'C:\RunPackages' -DataStorePath 'C:\Scripts\ProcessedComputers.xml' -Suppress
+
     .EXAMPLE
     $Output = Invoke-ADComputersCleanup -DeleteIsEnabled $false -Delete -WhatIfDelete -ShowHTML -ReportOnly -LogPath $PSScriptRoot\Logs\DeleteComputers_$((Get-Date).ToString('yyyy-MM-dd_HH_mm_ss')).log -ReportPath $PSScriptRoot\Reports\DeleteComputers_$((Get-Date).ToString('yyyy-MM-dd_HH_mm_ss')).html
     $Output
@@ -629,10 +640,12 @@
         [ValidateRange(1, 10000)]
         [int] $ADQueryPageSize = 1000,
         [ValidateSet('Stop', 'ContinueSuccessfulDomains')]
-        [string] $DomainFailureAction = 'Stop'
+        [string] $DomainFailureAction = 'Stop',
+        [string] $RunPackagePath
     )
     # we will use it to check for intune/azuread/jamf functionality
     $Script:CleanupOptions = [ordered] @{}
+    $RunStarted = Get-Date
 
     # honor top-level -WhatIf for all actions unless an action-specific override was supplied
     if ($WhatIfPreference) {
@@ -649,6 +662,18 @@
 
     # lets enable global logging
     Set-LoggingCapabilities -LogPath $LogPath -LogMaximum $LogMaximum -ShowTime:$LogShowTime -TimeFormat $LogTimeFormat -ScriptPath $MyInvocation.ScriptName
+
+    $RunPackageMode = if (-not $ReportOnly -and ((($Disable -or $DisableAndMove) -and -not $WhatIfDisable) -or ($Move -and -not $WhatIfMove) -or ($Delete -and -not $WhatIfDelete))) { 'Applied' } else { 'PlanAndReport' }
+    $RunPackageSplat = @{
+        Path           = $RunPackagePath
+        Started        = $RunStarted
+        ProductVersion = $MyInvocation.MyCommand.Version
+    }
+    $RunPackageFailureSplat = @{
+        RunMode = $RunPackageMode
+        Scope   = $IncludeDomains
+        Page    = 'Computers'
+    }
 
     # prepare configuration
     $DisableOnlyIf = [ordered] @{
@@ -740,6 +765,7 @@
 
     $Success = Assert-InitialSettings -DisableOnlyIf $DisableOnlyIf -MoveOnlyIf $MoveOnlyIf -DeleteOnlyIf $DeleteOnlyIf
     if ($Success -contains $false) {
+        if ($RunPackagePath) { $null = Save-CleanupRunPackage @RunPackageSplat -Content { Get-FailedRunPackage @RunPackageFailureSplat -Reason 'The cleanup settings are not valid.' } }
         return
     }
 
@@ -762,13 +788,16 @@
     try {
         $ForestInformation = Get-WinADForestDetails -PreferWritable -Forest $Forest -Extended -IncludeDomains $IncludeDomains -ExcludeDomains $ExcludeDomains
     } catch {
+        $ForestError = $_
         Write-Color -Text "[i] ", "Couldn't get forest. Terminating. Lack of domain contact? Error: $($_.Exception.Message)." -Color Yellow, Red
+        if ($RunPackagePath) { $null = Save-CleanupRunPackage @RunPackageSplat -Content { Get-FailedRunPackage @RunPackageFailureSplat -Reason "The forest could not be read. $($ForestError.Exception.Message)" } }
         return
     }
 
     if (-not $ReportOnly) {
         $ProcessedComputers = Import-ComputersData -Export $Export -DataStorePath $DataStorePath
         if ($ProcessedComputers -eq $false) {
+            if ($RunPackagePath) { $null = Save-CleanupRunPackage @RunPackageSplat -Content { Get-FailedRunPackage @RunPackageFailureSplat -Reason 'The list of processed computers could not be read.' } }
             return
         }
         Write-Color -Text "[i] ", "Loaded ", $($ProcessedComputers.Count), " computers from $($DataStorePath) and added to pending list of computers." -Color Yellow, White, Green, White
@@ -776,6 +805,7 @@
 
     if (-not $Disable -and -not $DisableAndMove -and -not $Move -and -not $Delete) {
         Write-Color -Text "[i] ", "No action can be taken. You need to enable Disable, DisableAndMove, Move or Delete feature to have any action." -Color Yellow, Red
+        if ($RunPackagePath) { $null = Save-CleanupRunPackage @RunPackageSplat -Content { Get-FailedRunPackage @RunPackageFailureSplat -Reason 'No cleanup action was enabled.' } }
         return
     }
 
@@ -797,6 +827,7 @@
     Remove-EmptyValue -Hashtable $getInitialGraphComputersSplat
     $AzureInformationCache = Get-InitialGraphComputers @getInitialGraphComputersSplat
     if ($AzureInformationCache -eq $false) {
+        if ($RunPackagePath) { $null = Save-CleanupRunPackage @RunPackageSplat -Content { Get-FailedRunPackage @RunPackageFailureSplat -Reason 'Entra ID or Intune could not be read, or returned fewer devices than the safety limit.' } }
         return
     }
 
@@ -809,6 +840,7 @@
     Remove-EmptyValue -Hashtable $getInitialJamf
     $JamfInformationCache = Get-InitialJamfComputers @getInitialJamf
     if ($JamfInformationCache -eq $false) {
+        if ($RunPackagePath) { $null = Save-CleanupRunPackage @RunPackageSplat -Content { Get-FailedRunPackage @RunPackageFailureSplat -Reason 'Jamf could not be read, or returned fewer devices than the safety limit.' } }
         return
     }
 
@@ -836,9 +868,15 @@
         ADQueryIdleTimeout    = $ADQueryIdleTimeout
         ADQueryPageSize       = $ADQueryPageSize
     }
+    if ($RunPackagePath) {
+        $RunPackageDecisions = @{}
+        $SplatADComputers['Decisions'] = $RunPackageDecisions
+        $SplatADComputers['Properties'] = @($Properties) + 'ObjectGUID'
+    }
 
     $InventoryResult = Get-InitialADComputers @SplatADComputers
     if ($InventoryResult -eq $false) {
+        if ($RunPackagePath) { $null = Save-CleanupRunPackage @RunPackageSplat -Content { Get-FailedRunPackage @RunPackageFailureSplat -Reason 'The computers could not be read from Active Directory, because the filter or search base is not valid.' } }
         return
     }
     $SafetyLimitSatisfied = if ($null -ne $InventoryResult.PSObject.Properties['SafetyLimitSatisfied']) {
@@ -1060,6 +1098,30 @@
             Write-Color -Text "[-] Exporting Processed List failed. Error: $($_.Exception.Message)" -Color Yellow, Red
         }
     }
+    if ($RunPackagePath) {
+        # Written before the HTML report, so a problem with the report can't lose the data of the run.
+        $ComputerRunPackageSplat = @{
+            Report               = $Report
+            Decisions            = $RunPackageDecisions
+            PendingComputers     = $ProcessedComputers
+            CurrentRun           = if ($ReportOnly) { @() } else { $Export.CurrentRun }
+            History              = $Export.History
+            DataStorePath        = $DataStorePath
+            ReportOnly           = $ReportOnly.IsPresent
+            RunMode              = $RunPackageMode
+            Disable              = $Disable -or $DisableAndMove
+            DisableAndMove       = $DisableAndMove.IsPresent
+            Move                 = $Move.IsPresent
+            Delete               = $Delete.IsPresent
+            MoveOnlyIf           = $MoveOnlyIf
+            DeleteOnlyIf         = $DeleteOnlyIf
+            SafetyADLimit        = $SafetyADLimit
+            SafetyLimitSatisfied = $SafetyLimitSatisfied
+            WritesSuppressed     = $InventoryWritesSuppressed
+            Started              = $RunStarted
+        }
+        $RunPackageResult = Save-CleanupRunPackage @RunPackageSplat -Content { Get-ADComputerRunPackage @ComputerRunPackageSplat }
+    }
     Write-Color -Text "[i] ", "Summary of cleaning up stale computers" -Color Yellow, Cyan
     foreach ($Domain in $Report.Keys) {
         if ($Disable -or $DisableAndMove) {
@@ -1136,6 +1198,7 @@
     Write-Color -Text "[i] Finished process of cleaning up stale computers" -Color Green
 
     if (-not $Suppress) {
+        if ($RunPackagePath) { $Export.RunPackage = $RunPackageResult }
         $Export.EmailBody = New-EmailBodyComputers -CurrentRun $Export.CurrentRun -StageConfiguration $emailStages -DisableAndMove:$DisableAndMove
         $Export
     }

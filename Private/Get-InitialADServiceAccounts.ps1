@@ -32,10 +32,21 @@ function Get-InitialADServiceAccounts {
     )
     $Report = [ordered]@{}
     foreach ($Domain in $ForestInformation.Domains) {
-        $Server = $ForestInformation['QueryServers'][$Domain].HostName[0]
-        Write-Color -Text "[i] ", "Getting service accounts for domain ", $Domain, " from ", $Server -Color Yellow, Magenta, Yellow, Magenta
-        $Accounts = Get-ADServiceAccount -Filter * -Server $Server -Properties SamAccountName,Enabled,LastLogonDate,PasswordLastSet,WhenCreated,DistinguishedName,ObjectClass,PrincipalsAllowedToRetrieveManagedPassword |
-            Select-Object *, @{Name='PrincipalsAllowedToRetrieveManagedPasswordCount';Expression={ Get-ServiceAccountPrincipalCount -Account $_ }}, @{Name='DomainName';Expression={$Domain}}, @{Name='Server';Expression={$Server}}
+        # A failed query must not leave the accounts or the server of the previous domain in these variables.
+        $Server = $null
+        $Accounts = @()
+        $QueryError = $null
+        try {
+            $Server = $ForestInformation['QueryServers'][$Domain].HostName[0]
+            Write-Color -Text "[i] ", "Getting service accounts for domain ", $Domain, " from ", $Server -Color Yellow, Magenta, Yellow, Magenta
+            $Accounts = Get-ADServiceAccount -Filter * -Server $Server -Properties SamAccountName,Enabled,LastLogonDate,PasswordLastSet,WhenCreated,DistinguishedName,ObjectClass,PrincipalsAllowedToRetrieveManagedPassword |
+                Select-Object *, @{Name='PrincipalsAllowedToRetrieveManagedPasswordCount';Expression={ Get-ServiceAccountPrincipalCount -Account $_ }}, @{Name='DomainName';Expression={$Domain}}, @{Name='Server';Expression={$Server}}
+        } catch {
+            $Accounts = @()
+            $QueryError = $_.Exception.Message
+            Write-Color -Text "[e] ", "Couldn't read service accounts of domain ", $Domain, ". Skipping this domain. Error: ", $QueryError -Color Yellow, Red, Yellow, Red
+            Write-Error -ErrorRecord $_
+        }
         if ($IncludeAccounts) {
             $IncludePattern = [string]::Join('|', ($IncludeAccounts | ForEach-Object { [regex]::Escape($_).Replace('\*','.*') }))
             $Accounts = $Accounts | Where-Object { $_.SamAccountName -match "^($IncludePattern)$" }
@@ -44,7 +55,7 @@ function Get-InitialADServiceAccounts {
             $ExcludePattern = [string]::Join('|', ($ExcludeAccounts | ForEach-Object { [regex]::Escape($_).Replace('\*','.*') }))
             $Accounts = $Accounts | Where-Object { $_.SamAccountName -notmatch "^($ExcludePattern)$" }
         }
-        $Report[$Domain] = [ordered]@{ Server = $Server; Accounts = @($Accounts) }
+        $Report[$Domain] = [ordered]@{ Server = $Server; Accounts = @($Accounts); QueryError = $QueryError }
     }
     $Report
 }

@@ -388,6 +388,30 @@ Relevant examples:
 
 - `Examples/DeleteSIDHistory.ps1`
 
+## Run Data for TestimoX Service 📦
+
+All four cleanup commands can save the data behind their report as a run package, a folder with JSON files that TestimoX Service imports. Add `RunPackagePath`:
+
+```powershell
+Invoke-ADComputersCleanup -Disable -DisableLastLogonDateMoreThan 90 -ReportOnly -RunPackagePath 'C:\RunPackages'
+```
+
+| Command | Tables |
+| --- | --- |
+| `Invoke-ADComputersCleanup` | computers, pending-computers, actions, history, domains |
+| `Invoke-ADServiceAccountsCleanup` | service-accounts, actions |
+| `Invoke-ADSIDHistoryCleanup` | objects, sid-domains, actions, history |
+| `Invoke-CloudDevicesCleanup` | devices, pending-devices, actions, history |
+
+- Every object that was read is included, with the decision and the reason for it, also when it was not selected.
+- It works for live, report-only and WhatIf runs, and the commands can share one folder.
+- The history in your data store is included, so trends start with the runs you already have. The service account cleanup keeps no history.
+- Domains that could not be read are named in the package. A run that stops early leaves a package with the reason.
+- A package that can't be written is reported in the log and in the `RunPackage` property of the result. The cleanup continues as usual.
+- The packages are not removed automatically. They contain names, owners and account details, so protect the folder like the reports.
+
+Without `RunPackagePath` nothing is written. See [ExportRunPackages.ps1](Examples/ExportRunPackages.ps1) for all four commands.
+
 ## Operational Guards 🛡️
 
 CleanupMonster is designed to be used with multiple layers of safety. You do not need every guard in every environment, but you should choose a guard set deliberately.

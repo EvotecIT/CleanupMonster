@@ -24,7 +24,8 @@ function Get-InitialADComputers {
         [int] $ADQueryConnectionTimeout = 15,
         [ValidateRange(1, 3600)]
         [int] $ADQueryIdleTimeout = 120,
-        [int] $ADQueryPageSize = 1000
+        [int] $ADQueryPageSize = 1000,
+        [System.Collections.IDictionary] $Decisions
     )
 
     $AllComputerKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
@@ -173,6 +174,7 @@ function Get-InitialADComputers {
                 -DomainInformation $DomainInformation `
                 -ProcessedComputers $ProcessedComputers `
                 -PendingStateRollback $PendingStateRollback `
+                -Decisions $Decisions `
                 -AzureInformationCache $AzureInformationCache `
                 -JamfInformationCache $JamfInformationCache `
                 -IncludeAzureAD:$AzureRequired `
@@ -189,6 +191,7 @@ function Get-InitialADComputers {
                 -DomainInformation $DomainInformation `
                 -ProcessedComputers $ProcessedComputers `
                 -PendingStateRollback $PendingStateRollback `
+                -Decisions $Decisions `
                 -AzureInformationCache $AzureInformationCache `
                 -JamfInformationCache $JamfInformationCache `
                 -IncludeAzureAD:$AzureRequired `
@@ -205,6 +208,7 @@ function Get-InitialADComputers {
                 -DomainInformation $DomainInformation `
                 -ProcessedComputers $ProcessedComputers `
                 -PendingStateRollback $PendingStateRollback `
+                -Decisions $Decisions `
                 -AzureInformationCache $AzureInformationCache `
                 -JamfInformationCache $JamfInformationCache `
                 -IncludeAzureAD:$AzureRequired `

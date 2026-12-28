@@ -117,6 +117,17 @@ function Invoke-ADServiceAccountsCleanup {
     .PARAMETER LogTimeFormat
     Date/time format used when LogShowTime is enabled.
 
+    .PARAMETER RunPackagePath
+    Folder for run packages. When set, the data behind the report is written there as a run package, which TestimoX Service
+    can import. It is also written for report-only and WhatIf runs, and without ReportPath.
+    All cleanup commands can use the same folder. A failed export is reported and never changes the cleanup.
+    By default no package is written.
+
+    .EXAMPLE
+    Invoke-ADServiceAccountsCleanup -Disable -DisableLastLogonDateMoreThan 90 -ReportOnly -RunPackagePath 'C:\RunPackages' -Suppress
+
+    Changes nothing, and saves the data of the run for TestimoX Service.
+
     .EXAMPLE
     Invoke-ADServiceAccountsCleanup -Disable -DisableLastLogonDateMoreThan 90 -ReportOnly
 
@@ -175,8 +186,11 @@ function Invoke-ADServiceAccountsCleanup {
         [string] $LogPath,
         [int] $LogMaximum = 5,
         [switch] $LogShowTime,
-        [string] $LogTimeFormat
+        [string] $LogTimeFormat,
+        [string] $RunPackagePath
     )
+
+    $RunStarted = Get-Date
 
     Set-LoggingCapabilities -LogPath $LogPath -LogMaximum $LogMaximum -ShowTime:$LogShowTime -TimeFormat $LogTimeFormat -ScriptPath $MyInvocation.ScriptName
 
@@ -199,15 +213,30 @@ function Invoke-ADServiceAccountsCleanup {
         }
     }
 
+    $RunPackageMode = if (-not $ReportOnly -and -not $WhatIfPreference -and (($Disable -and -not $WhatIfDisable) -or ($Delete -and -not $WhatIfDelete))) { 'Applied' } else { 'PlanAndReport' }
+    $RunPackageSplat = @{
+        Path           = $RunPackagePath
+        Started        = $RunStarted
+        ProductVersion = $MyInvocation.MyCommand.Version
+    }
+    $RunPackageFailureSplat = @{
+        RunMode = $RunPackageMode
+        Scope   = $IncludeDomains
+        Page    = 'ServiceAccounts'
+    }
+
     try {
         $ForestInformation = Get-WinADForestDetails -PreferWritable -Forest $Forest -IncludeDomains $IncludeDomains -ExcludeDomains $ExcludeDomains
     } catch {
+        $ForestError = $_
         Write-Color -Text "[i] ", "Couldn't get forest. Terminating. Error: $($_.Exception.Message)." -Color Yellow, Red
+        if ($RunPackagePath) { $null = Save-CleanupRunPackage @RunPackageSplat -Content { Get-FailedRunPackage @RunPackageFailureSplat -Reason "The forest could not be read. $($ForestError.Exception.Message)" } }
         return
     }
 
     if (-not $Disable -and -not $Delete) {
         Write-Color -Text "[i] ", "No action can be taken. Enable Disable and/or Delete." -Color Yellow, Red
+        if ($RunPackagePath) { $null = Save-CleanupRunPackage @RunPackageSplat -Content { Get-FailedRunPackage @RunPackageFailureSplat -Reason 'No cleanup action was enabled.' } }
         return
     }
 
@@ -226,10 +255,12 @@ function Invoke-ADServiceAccountsCleanup {
 
     if ($Disable -and -not $DisableHasSelectionCriteria -and -not $DisablePreviewOnly) {
         Write-Color -Text "[e] ", "Disable requires explicit selection criteria. Provide at least one disable filter or IncludeAccounts." -Color Yellow, Red
+        if ($RunPackagePath) { $null = Save-CleanupRunPackage @RunPackageSplat -Content { Get-FailedRunPackage @RunPackageFailureSplat -Reason 'Disable was enabled without any selection rule.' } }
         return
     }
     if ($Delete -and -not $DeleteHasSelectionCriteria -and -not $DeletePreviewOnly) {
         Write-Color -Text "[e] ", "Delete requires explicit selection criteria. Provide at least one delete filter or IncludeAccounts." -Color Yellow, Red
+        if ($RunPackagePath) { $null = Save-CleanupRunPackage @RunPackageSplat -Content { Get-FailedRunPackage @RunPackageFailureSplat -Reason 'Delete was enabled without any selection rule.' } }
         return
     }
 
@@ -240,12 +271,15 @@ function Invoke-ADServiceAccountsCleanup {
     }
     if ($null -ne $SafetyADLimit -and $AllAccounts.Count -lt $SafetyADLimit) {
         Write-Color -Text "[e] ", "Only ", $AllAccounts.Count, " service account(s) found in AD, this is less than the safety limit of ", $SafetyADLimit, ". Terminating!" -Color Yellow, Cyan, Red, Cyan, Red
+        if ($RunPackagePath) { $null = Save-CleanupRunPackage @RunPackageSplat -Content { Get-FailedRunPackage @RunPackageFailureSplat -Reason "Only $($AllAccounts.Count) service accounts were found, which is below the safety limit of $SafetyADLimit." -State 'Rejected' } }
         return
     }
 
     $Today = Get-Date
     [Array]$Processed = @()
     $ScheduledForDisableByDomain = @{}
+    $RunPackageSelected = [System.Collections.Generic.List[object]]::new()
+    $RunPackageDecisions = if ($RunPackagePath) { @{ Disable = @{}; Delete = @{} } }
     $emailStages = [System.Collections.Generic.List[object]]::new()
     foreach ($Domain in $Report.Keys) {
         $Accounts = $Report[$Domain]['Accounts']
@@ -260,9 +294,10 @@ function Invoke-ADServiceAccountsCleanup {
                 TreatMissingWhenCreatedAsStale    = $DisableTreatMissingWhenCreatedAsStale.IsPresent
                 NoPrincipalsAllowedToRetrieveManagedPassword = $DisableNoPrincipalsAllowedToRetrieveManagedPassword.IsPresent
             }
-            $ToDisable = @(Get-ADServiceAccountsToProcess -Type 'Disable' -Accounts $Accounts -ActionIf $DisableOnlyIf -Exclusions $ExcludeAccounts)
+            $ToDisable = @(Get-ADServiceAccountsToProcess -Type 'Disable' -Accounts $Accounts -ActionIf $DisableOnlyIf -Exclusions $ExcludeAccounts -Decisions $RunPackageDecisions.Disable)
             $ScheduledForDisableByDomain[$Domain] = @($ToDisable | ForEach-Object { $_.DistinguishedName })
             $Report[$Domain]['AccountsToBeDisabled'] = $ToDisable.Count
+            foreach ($account in $ToDisable) { $RunPackageSelected.Add($account) }
             $disableResults = @(Request-ADServiceAccountsDisable -Accounts $ToDisable -ReportOnly:$ReportOnly -WhatIfDisable:$WhatIfDisable -DisableLimit $DisableLimit -Today $Today -DontWriteToEventLog:$DontWriteToEventLog)
             foreach ($account in $disableResults) { Add-Member -InputObject $account -NotePropertyName DomainName -NotePropertyValue $Domain -Force }
             $Processed += $disableResults
@@ -279,7 +314,7 @@ function Invoke-ADServiceAccountsCleanup {
                 TreatMissingWhenCreatedAsStale    = $DeleteTreatMissingWhenCreatedAsStale.IsPresent
                 NoPrincipalsAllowedToRetrieveManagedPassword = $DeleteNoPrincipalsAllowedToRetrieveManagedPassword.IsPresent
             }
-            $ToDelete = @(Get-ADServiceAccountsToProcess -Type 'Delete' -Accounts $Accounts -ActionIf $DeleteOnlyIf -Exclusions $ExcludeAccounts)
+            $ToDelete = @(Get-ADServiceAccountsToProcess -Type 'Delete' -Accounts $Accounts -ActionIf $DeleteOnlyIf -Exclusions $ExcludeAccounts -Decisions $RunPackageDecisions.Delete)
             if ($ScheduledForDisableByDomain[$Domain].Count -gt 0) {
                 $AccountsScheduledForDisable = $ScheduledForDisableByDomain[$Domain]
                 [Array] $SkippedDeleteBecauseDisabled = @($ToDelete | Where-Object { $_.DistinguishedName -in $AccountsScheduledForDisable })
@@ -290,6 +325,7 @@ function Invoke-ADServiceAccountsCleanup {
                 }
             }
             $Report[$Domain]['AccountsToBeDeleted'] = $ToDelete.Count
+            foreach ($account in $ToDelete) { $RunPackageSelected.Add($account) }
             $deleteResults = @(Request-ADServiceAccountsDelete -Accounts $ToDelete -ReportOnly:$ReportOnly -WhatIfDelete:$WhatIfDelete -DeleteLimit $DeleteLimit -Today $Today -DontWriteToEventLog:$DontWriteToEventLog)
             foreach ($account in $deleteResults) { Add-Member -InputObject $account -NotePropertyName DomainName -NotePropertyValue $Domain -Force }
             $Processed += $deleteResults
@@ -310,6 +346,20 @@ function Invoke-ADServiceAccountsCleanup {
             $DeleteLimitText = if ($DeleteLimit -eq 0) { 'Unlimited' } else { $DeleteLimit }
             Write-Color -Text "[i] ", "Accounts to be deleted for domain $Domain`: ", $Report[$Domain]['AccountsToBeDeleted'], ". Current delete limit: ", $DeleteLimitText -Color Yellow, Cyan, Green, Cyan, Yellow
         }
+    }
+
+    if ($RunPackagePath) {
+        # Written before the HTML report, so a problem with the report can't lose the data of the run.
+        $AccountRunPackageSplat = @{
+            Report     = $Report
+            Selected   = $RunPackageSelected.ToArray()
+            Decisions  = $RunPackageDecisions
+            CurrentRun = $Export.CurrentRun
+            RunMode    = $RunPackageMode
+            Disable    = $Disable.IsPresent
+            Delete     = $Delete.IsPresent
+        }
+        $RunPackageResult = Save-CleanupRunPackage @RunPackageSplat -Content { Get-ADServiceAccountRunPackage @AccountRunPackageSplat }
     }
 
     if ($Export -and $ReportPath) {
@@ -333,6 +383,7 @@ function Invoke-ADServiceAccountsCleanup {
 
     Write-Color -Text "[i] Finished process of cleaning up service accounts" -Color Green
     if (-not $Suppress) {
+        if ($RunPackagePath) { $Export['RunPackage'] = $RunPackageResult }
         $Export['EmailBody'] = New-EmailBodyServiceAccounts -CurrentRun $Export.CurrentRun -StageConfiguration $emailStages.ToArray()
         $Export
     }

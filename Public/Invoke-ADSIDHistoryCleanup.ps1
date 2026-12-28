@@ -89,6 +89,18 @@
     .PARAMETER DontWriteToEventLog
     Prevents writing cleanup events to the Windows event log.
 
+    .PARAMETER RunPackagePath
+    Folder for run packages. When set, the data behind the report is written there as a run package, which TestimoX Service
+    can import. It is also written for report-only and WhatIf runs, and includes
+    the history from DataStorePath.
+    All cleanup commands can use the same folder. A failed export is reported and never changes the cleanup.
+    By default no package is written.
+
+    .EXAMPLE
+    Invoke-ADSIDHistoryCleanup -IncludeType 'External' -ReportOnly -RunPackagePath 'C:\RunPackages' -Suppress
+
+    Changes nothing, and saves the data of the run for TestimoX Service.
+
     .EXAMPLE
     Invoke-ADSIDHistoryCleanup -Forest "contoso.com" -IncludeType "External" -ReportOnly -ReportPath "C:\Temp\SIDHistoryReport.html" -WhatIf
 
@@ -160,8 +172,22 @@
         [switch] $Online,
         [switch] $DisabledOnly,
         [nullable[int]] $SafetyADLimit,
-        [switch] $DontWriteToEventLog
+        [switch] $DontWriteToEventLog,
+        [string] $RunPackagePath
     )
+
+    $RunStarted = Get-Date
+    $RunPackageMode = if ($ReportOnly -or $WhatIfPreference) { 'PlanAndReport' } else { 'Applied' }
+    $RunPackageSplat = @{
+        Path           = $RunPackagePath
+        Started        = $RunStarted
+        ProductVersion = $MyInvocation.MyCommand.Version
+    }
+    $RunPackageFailureSplat = @{
+        RunMode = $RunPackageMode
+        Scope   = $IncludeDomains
+        Page    = 'SIDHistory'
+    }
 
     if (-not $DataStorePath) {
         $DataStorePath = $($MyInvocation.PSScriptRoot) + '\ProcessedSIDHistory.xml'
@@ -187,6 +213,7 @@
 
     $Export = Import-SIDHistory -DataStorePath $DataStorePath -Export $Export
     if ($Export -eq $false) {
+        if ($RunPackagePath) { $null = Save-CleanupRunPackage @RunPackageSplat -Content { Get-FailedRunPackage @RunPackageFailureSplat -Reason 'The stored history could not be read.' } }
         return
     }
 
@@ -238,10 +265,12 @@
     $ForestInformation = Get-WinADForestDetails -Forest $Forest -IncludeDomains $IncludeDomains -ExcludeDomains $ExcludeDomains -PreferWritable
 
     # Get SID history information
-    $Output = Get-WinADSIDHistory -Forest $Forest -IncludeDomains $IncludeDomains -ExcludeDomains $ExcludeDomains -All
+    $SIDHistoryErrorSplat = if ($RunPackagePath) { @{ ErrorVariable = 'SIDHistoryErrors' } } else { @{} }
+    $Output = Get-WinADSIDHistory -Forest $Forest -IncludeDomains $IncludeDomains -ExcludeDomains $ExcludeDomains -All @SIDHistoryErrorSplat
 
     if ($SafetyADLimit -and $Output.All.Count -lt $SafetyADLimit) {
         Write-Color -Text "[i] ", "Number of objects returned with SIDHistory in AD is less than SafetyADLimit ", $SafetyADLimit, ". Stopping processing." -Color Yellow, White, Green, White
+        if ($RunPackagePath) { $null = Save-CleanupRunPackage @RunPackageSplat -Content { Get-FailedRunPackage @RunPackageFailureSplat -Reason "Fewer objects with SID history were found than the safety limit of $SafetyADLimit." -State 'Rejected' } }
         return
     }
 
@@ -274,6 +303,11 @@
         DontWriteToEventLog       = $DontWriteToEventLog
     }
 
+    if ($RunPackagePath) {
+        $RunPackageDecisions = @{}
+        $requestADSIDHistorySplat['Decisions'] = $RunPackageDecisions
+    }
+
     Request-ADSIDHistory @requestADSIDHistorySplat
     $Export['EmailMode'] = if ($ReportOnly) { 'Report only' } elseif ($WhatIfPreference) { 'WhatIf' } else { 'Live' }
     $Export['RemoveLimitSID'] = $RemoveLimitSID
@@ -301,6 +335,23 @@
         }
     }
     $Export['ObjectsToProcess'] = $ObjectsToProcess
+
+    if ($RunPackagePath) {
+        # Written before the HTML report, so a problem with the report can't lose the data of the run.
+        $SIDHistoryRunPackageSplat = @{
+            Output            = $Output
+            ForestInformation = $ForestInformation
+            ObjectsToProcess  = $ObjectsToProcess
+            Decisions         = $RunPackageDecisions
+            CurrentRun        = $Export['CurrentRun']
+            History           = $Export['History']
+            RunMode           = $RunPackageMode
+            LimitReached      = $Export['ObjectCollectionLimitReached']
+            ReadErrors        = $SIDHistoryErrors
+            Started           = $RunStarted
+        }
+        $Export['RunPackage'] = Save-CleanupRunPackage @RunPackageSplat -Content { Get-ADSIDHistoryRunPackage @SIDHistoryRunPackageSplat }
+    }
 
     New-HTMLProcessedSIDHistory -Export $Export -FilePath $ReportPath -Output $Output -ForestInformation $ForestInformation -Online:$Online.IsPresent -HideHTML:(-not $ShowHTML.IsPresent) -LogPath $LogPath -Configuration $Configuration
 

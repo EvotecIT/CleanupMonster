@@ -16,7 +16,7 @@ function ConvertFrom-ADComputerInventoryRow {
             @(ConvertFrom-Json -InputObject $InputObject.ServicePrincipalNameJson)
         }
 
-        [PSCustomObject] @{
+        $Computer = [ordered] @{
             Name                            = $InputObject.Name
             DNSHostName                     = $InputObject.DNSHostName
             SamAccountName                  = $InputObject.SamAccountName
@@ -35,5 +35,9 @@ function ConvertFrom-ADComputerInventoryRow {
             WhenChanged                     = if ($InputObject.WhenChangedBinary) { [DateTime]::FromBinary([long] $InputObject.WhenChangedBinary) } else { $null }
             ProtectedFromAccidentalDeletion = if ($InputObject.ProtectedFromAccidentalDeletion) { [bool]::Parse($InputObject.ProtectedFromAccidentalDeletion) } else { $null }
         }
+        if ($InputObject.PSObject.Properties['ObjectGuid']) {
+            $Computer['ObjectGuid'] = if ($InputObject.ObjectGuid) { [guid] $InputObject.ObjectGuid } else { $null }
+        }
+        [PSCustomObject] $Computer
     }
 }

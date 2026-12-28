@@ -32,6 +32,7 @@ function Invoke-ADComputerInventoryChildProcess {
             $Query.SearchBase = $Configuration.SearchBase
         }
 
+        $IncludeObjectGuid = $Configuration.Properties -contains 'ObjectGUID'
         $Count = 0
         $ProgressIntervalMilliseconds = [int] $Configuration.ProgressIntervalMilliseconds
         $LastProgressWriteUtc = [DateTime]::UtcNow
@@ -43,7 +44,7 @@ function Invoke-ADComputerInventoryChildProcess {
                 $LastProgressWriteUtc = $Now
             }
 
-            [PSCustomObject] @{
+            $Row = [ordered] @{
                 Name                            = $_.Name
                 DNSHostName                     = $_.DNSHostName
                 SamAccountName                  = $_.SamAccountName
@@ -62,6 +63,8 @@ function Invoke-ADComputerInventoryChildProcess {
                 WhenChangedBinary               = if ($null -ne $_.WhenChanged) { $_.WhenChanged.ToBinary() } else { $null }
                 ProtectedFromAccidentalDeletion = $_.ProtectedFromAccidentalDeletion
             }
+            if ($IncludeObjectGuid) { $Row['ObjectGuid'] = $_.ObjectGUID }
+            [PSCustomObject] $Row
         } | Export-Csv -LiteralPath $Configuration.DataPath -NoTypeInformation -Encoding UTF8
 
         [System.IO.File]::WriteAllText($Configuration.SuccessPath, [string] $Count, [System.Text.Encoding]::UTF8)

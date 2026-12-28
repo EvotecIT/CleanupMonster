@@ -12,8 +12,19 @@
         [System.Collections.IDictionary] $JamfInformationCache,
         [switch] $IncludeAzureAD,
         [switch] $IncludeIntune,
-        [switch] $IncludeJamf
+        [switch] $IncludeJamf,
+        [System.Collections.IDictionary] $Decisions
     )
+
+    # Records why a computer was not selected. It never changes the selection.
+    function Add-ADComputerDecision {
+        param([PSObject] $Computer, [string] $Reason)
+        if ($null -eq $Decisions) { return }
+        $Key = "$($Computer.SamAccountName)@$($Computer.DomainName)"
+        if (-not $Decisions.Contains($Key)) { $Decisions[$Key] = [ordered] @{} }
+        $Decisions[$Key][$Type] = $Reason
+    }
+
     Write-Color -Text "[i] ", "Applying following rules to $Type action: " -Color Yellow, Cyan, Green
     foreach ($Key in $ActionIf.Keys) {
         if ($null -eq $ActionIf[$Key] -or $ActionIf[$Key].Count -eq 0) {
@@ -66,6 +77,7 @@
                             $ProcessedActionSucceeded = [string] $FoundComputer.ActionStatus -eq 'True'
                         }
                         if (-not $ProcessedActionSucceeded) {
+                            Add-ADComputerDecision -Computer $Computer -Reason 'The previous action on the pending list did not succeed.'
                             continue SkipComputer
                         }
                         if ($FoundComputer.ActionDate -is [DateTime]) {
@@ -78,16 +90,25 @@
                             if ($TimeSpan.Days -gt $ActionIf.ListProcessedMoreThan) {
 
                             } else {
+                                Add-ADComputerDecision -Computer $Computer -Reason "On the pending list for $($TimeSpan.Days) days; requires more than $($ActionIf.ListProcessedMoreThan)."
                                 continue SkipComputer
                             }
                         } else {
+                            Add-ADComputerDecision -Computer $Computer -Reason 'The date it was added to the pending list is not known.'
                             continue SkipComputer
                         }
                     } else {
+                        Add-ADComputerDecision -Computer $Computer -Reason 'It is not on the pending list yet.'
                         continue SkipComputer
                     }
                 } else {
                     # ListProcessed doesn't have members, and it's part of requirement
+                    if ($null -ne $Decisions) {
+                        $Reason = if ($null -eq $ProcessedComputers) { 'A report-only run does not use the pending list, which this stage requires.' } else { 'It is not on the pending list yet.' }
+                        foreach ($SkippedComputer in $Computers) {
+                            Add-ADComputerDecision -Computer $SkippedComputer -Reason $Reason
+                        }
+                    }
                     break
                 }
             }
@@ -116,14 +137,17 @@
                                 $ProcessedComputers.Remove($FullComputerName)
                             } else {
                                 # We checked and it seems the computer is in place where it's supposed to, we skip to next computer
+                                Add-ADComputerDecision -Computer $Computer -Reason 'Already disabled, moved and on the pending list.'
                                 continue SkipComputer
                             }
                         } else {
                             # We checked and it seems the computer is in place where it's supposed to, we skip to next computer
+                            Add-ADComputerDecision -Computer $Computer -Reason 'Already disabled and on the pending list.'
                             continue SkipComputer
                         }
                     } else {
                         # we skip adding to disabled because it's already on the list for removing
+                        Add-ADComputerDecision -Computer $Computer -Reason 'Already disabled and on the pending list.'
                         continue SkipComputer
                     }
                 }
@@ -134,14 +158,17 @@
         foreach ($PartialExclusion in $Exclusions) {
             if ($Computer.DistinguishedName -like "$PartialExclusion") {
                 $Computer.'Action' = 'ExcludedByFilter'
+                Add-ADComputerDecision -Computer $Computer -Reason 'Excluded by the configured exclusions.'
                 continue SkipComputer
             }
             if ($Computer.SamAccountName -like "$PartialExclusion") {
                 $Computer.'Action' = 'ExcludedByFilter'
+                Add-ADComputerDecision -Computer $Computer -Reason 'Excluded by the configured exclusions.'
                 continue SkipComputer
             }
             if ($Computer.DNSHostName -like "$PartialExclusion") {
                 $Computer.'Action' = 'ExcludedByFilter'
+                Add-ADComputerDecision -Computer $Computer -Reason 'Excluded by the configured exclusions.'
                 continue SkipComputer
             }
         }
@@ -156,6 +183,7 @@
             # If not found in includes we need to skip the computer
             if (-not $FoundInclude) {
                 $Computer.'Action' = 'ExcludedBySetting'
+                Add-ADComputerDecision -Computer $Computer -Reason 'The operating system is not on the include list.'
                 continue SkipComputer
             }
         }
@@ -163,6 +191,7 @@
             foreach ($ExcludeSPN in $ActionIf.ExcludeServicePrincipalName) {
                 if ($Computer.servicePrincipalName -like "$ExcludeSPN") {
                     $Computer.'Action' = 'ExcludedBySetting'
+                    Add-ADComputerDecision -Computer $Computer -Reason "Excluded by the service principal name filter $ExcludeSPN."
                     continue SkipComputer
                 }
             }
@@ -178,6 +207,7 @@
             # If not found in includes we need to skip the computer
             if (-not $FoundInclude) {
                 $Computer.'Action' = 'ExcludedBySetting'
+                Add-ADComputerDecision -Computer $Computer -Reason 'No service principal name matches the include list.'
                 continue SkipComputer
             }
         }
@@ -185,6 +215,7 @@
             foreach ($Exclude in $ActionIf.ExcludeSystems) {
                 if ($Computer.OperatingSystem -like $Exclude) {
                     $Computer.'Action' = 'ExcludedBySetting'
+                    Add-ADComputerDecision -Computer $Computer -Reason "Excluded by the operating system filter $Exclude."
                     continue SkipComputer
                 }
             }
@@ -193,12 +224,14 @@
             # action computer only if it has no service principal names defined
             if ($Computer.servicePrincipalName.Count -gt 0) {
                 $Computer.'Action' = 'ExcludedBySetting'
+                Add-ADComputerDecision -Computer $Computer -Reason 'It has service principal names, and only computers without them are included.'
                 continue SkipComputer
             }
         } elseif ($ActionIf.NoServicePrincipalName -eq $false) {
             # action computer only if it has service principal names defined
             if ($Computer.servicePrincipalName.Count -eq 0) {
                 $Computer.'Action' = 'ExcludedBySetting'
+                Add-ADComputerDecision -Computer $Computer -Reason 'It has no service principal names, and only computers with them are included.'
                 continue SkipComputer
             }
         }
@@ -209,6 +242,7 @@
 
                 $TimeToCompare = ($Computer.WhenCreated).AddDays($ActionIf.RequireWhenCreatedMoreThan)
                 if ($TimeToCompare -gt $Today) {
+                    Add-ADComputerDecision -Computer $Computer -Reason "Created on $(([datetime] $Computer.WhenCreated).ToString('yyyy-MM-dd')); must be older than $($ActionIf.RequireWhenCreatedMoreThan) days."
                     continue SkipComputer
                 }
             }
@@ -216,11 +250,13 @@
         if ($ActionIf.IsEnabled -eq $true) {
             # action computer only if it's Enabled
             if ($Computer.Enabled -eq $false) {
+                Add-ADComputerDecision -Computer $Computer -Reason 'It is disabled, and only enabled computers are included.'
                 continue SkipComputer
             }
         } elseif ($ActionIf.IsEnabled -eq $false) {
             # action computer only if it's Disabled
             if ($Computer.Enabled -eq $true) {
+                Add-ADComputerDecision -Computer $Computer -Reason 'It is enabled, and only disabled computers are included.'
                 continue SkipComputer
             }
         }
@@ -232,6 +268,7 @@
 
                 $TimeToCompare = ($Computer.LastLogonDate).AddDays($ActionIf.LastLogonDateMoreThan)
                 if ($TimeToCompare -gt $Today) {
+                    Add-ADComputerDecision -Computer $Computer -Reason "Last logon was $($Computer.LastLogonDays) days ago; requires more than $($ActionIf.LastLogonDateMoreThan)."
                     continue SkipComputer
                 }
             }
@@ -243,6 +280,7 @@
 
                 $TimeToCompare = ($Computer.PasswordLastSet).AddDays($ActionIf.PasswordLastSetMoreThan)
                 if ($TimeToCompare -gt $Today) {
+                    Add-ADComputerDecision -Computer $Computer -Reason "The password was set $($Computer.PasswordLastChangedDays) days ago; requires more than $($ActionIf.PasswordLastSetMoreThan)."
                     continue SkipComputer
                 }
             }
@@ -254,6 +292,7 @@
                 # We ignore empty
 
                 if ($ActionIf.PasswordLastSetOlderThan -le $Computer.PasswordLastSet) {
+                    Add-ADComputerDecision -Computer $Computer -Reason "The password was set on or after $(([datetime] $ActionIf.PasswordLastSetOlderThan).ToString('yyyy-MM-dd'))."
                     continue SkipComputer
                 }
             }
@@ -264,6 +303,7 @@
                 # We ignore empty
 
                 if ($ActionIf.LastLogonDateOlderThan -le $Computer.LastLogonDate) {
+                    Add-ADComputerDecision -Computer $Computer -Reason "Last logon was on or after $(([datetime] $ActionIf.LastLogonDateOlderThan).ToString('yyyy-MM-dd'))."
                     continue SkipComputer
                 }
             }
@@ -271,12 +311,14 @@
         if ($IncludeAzureAD) {
             if ($null -ne $ActionIf.LastSeenAzureMoreThan -and $null -ne $Computer.AzureLastSeenDays) {
                 if ($Computer.AzureLastSeenDays -le $ActionIf.LastSeenAzureMoreThan) {
+                    Add-ADComputerDecision -Computer $Computer -Reason "Last seen in Entra ID $($Computer.AzureLastSeenDays) days ago; requires more than $($ActionIf.LastSeenAzureMoreThan)."
                     continue SkipComputer
                 }
 
             }
             if ($null -ne $ActionIf.LastSyncAzureMoreThan -and $null -ne $Computer.AzureLastSyncDays) {
                 if ($Computer.AzureLastSyncDays -le $ActionIf.LastSyncAzureMoreThan) {
+                    Add-ADComputerDecision -Computer $Computer -Reason "Last synchronized to Entra ID $($Computer.AzureLastSyncDays) days ago; requires more than $($ActionIf.LastSyncAzureMoreThan)."
                     continue SkipComputer
                 }
             }
@@ -284,6 +326,7 @@
         if ($IncludeIntune) {
             if ($null -ne $ActionIf.LastSeenIntuneMoreThan -and $null -ne $Computer.IntuneLastSeenDays) {
                 if ($Computer.IntuneLastSeenDays -le $ActionIf.LastSeenIntuneMoreThan) {
+                    Add-ADComputerDecision -Computer $Computer -Reason "Last seen in Intune $($Computer.IntuneLastSeenDays) days ago; requires more than $($ActionIf.LastSeenIntuneMoreThan)."
                     continue SkipComputer
                 }
             }
@@ -291,12 +334,15 @@
         if ($IncludeJamf) {
             if ($null -ne $ActionIf.LastContactJamfMoreThan -and $null -ne $Computer.JamfLastContactTimeDays) {
                 if ($Computer.JamfLastContactTimeDays -le $ActionIf.LastContactJamfMoreThan) {
+                    Add-ADComputerDecision -Computer $Computer -Reason "Last contact with Jamf was $($Computer.JamfLastContactTimeDays) days ago; requires more than $($ActionIf.LastContactJamfMoreThan)."
                     continue SkipComputer
                 }
             }
         }
         $processedKey = "$($Computer.SamAccountName)@$($Computer.DomainName)"
-        $reason = Get-ADComputerSelectionReason -Computer $Computer -ActionIf $ActionIf -ProcessedComputer $ProcessedComputers[$processedKey] -IncludeAzureAD:$IncludeAzureAD -IncludeIntune:$IncludeIntune -IncludeJamf:$IncludeJamf -Today $Today
+        # A report-only run has no pending list.
+        $pendingComputer = if ($null -ne $ProcessedComputers) { $ProcessedComputers[$processedKey] }
+        $reason = Get-ADComputerSelectionReason -Computer $Computer -ActionIf $ActionIf -ProcessedComputer $pendingComputer -IncludeAzureAD:$IncludeAzureAD -IncludeIntune:$IncludeIntune -IncludeJamf:$IncludeJamf -Today $Today
         Add-Member -InputObject $Computer -MemberType NoteProperty -Name 'SelectionReason' -Value $reason -Force
         $Computer.'Action' = $Type
         $Count++
