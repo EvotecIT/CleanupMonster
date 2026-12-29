@@ -8,7 +8,7 @@
     Description          = 'This module provides an easy way to cleanup Active Directory and cloud devices from dead/old objects based on various criteria. It can also disable, move, retire or delete objects. It can utilize Azure AD, Intune and Jamf to get additional information about objects before deleting them.'
     FunctionsToExport    = @('Invoke-ADComputersCleanup', 'Invoke-ADServiceAccountsCleanup', 'Invoke-ADSIDHistoryCleanup', 'Invoke-CloudDevicesCleanup')
     GUID                 = 'cd1f9987-6242-452c-a7db-6337d4a6b639'
-    ModuleVersion        = '3.1.26'
+    ModuleVersion        = '3.1.27'
     PowerShellVersion    = '5.1'
     PrivateData          = @{
         PSData = @{
@@ -17,6 +17,7 @@
             ProjectUri                 = 'https://github.com/EvotecIT/CleanupMonster'
             RequireLicenseAcceptance   = $false
             Tags                       = @('windows', 'activedirectory')
+            LicenseUri                 = 'https://github.com/EvotecIT/CleanupMonster/blob/master/LICENSE'
         }
     }
     RequiredModules      = @(@{
@@ -30,7 +31,7 @@
         }, @{
             Guid            = '9fc9fd61-7f11-4f4b-a527-084086f1905f'
             ModuleName      = 'ADEssentials'
-            ModuleVersion   = '1.0.7'
+            RequiredVersion = '1.0.7'
         }, @{
             Guid            = '0b0ba5c5-ec85-4c2b-a718-874e55a8bc3f'
             ModuleName      = 'PSWriteColor'
@@ -38,7 +39,7 @@
         }, @{
             Guid            = 'ee272aa8-baaa-4edf-9f45-b6d6f7d844fe'
             ModuleName      = 'PSSharedGoods'
-            ModuleVersion   = '0.0.313'
+            RequiredVersion = '0.0.315'
         })
     RootModule           = 'CleanupMonster.psm1'
 }
