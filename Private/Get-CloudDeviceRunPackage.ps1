@@ -30,39 +30,13 @@ function Get-CloudDeviceRunPackage {
     }
     $GetBoolean = { param([object] $Value) if ($Value -is [bool]) { $Value } }
     $GetNumber = { param([object] $Value) if ($null -ne $Value -and $Value -isnot [string]) { [int] $Value } }
-    $GetIdentifiers = {
-        param([PSObject] $Device)
-        [ordered] @{
-            entraObjectId     = ConvertTo-RunPackageText -Value $Device.EntraDeviceObjectId
-            entraDeviceId     = ConvertTo-RunPackageText -Value $Device.DeviceId
-            intuneDeviceId    = ConvertTo-RunPackageText -Value $Device.ManagedDeviceId
-            autopilotDeviceId = ConvertTo-RunPackageText -Value $Device.AutopilotDeviceId
-        }
-    }
-    $GetName = {
-        param([PSObject] $Device)
-        $Name = foreach ($Value in $Device.Name, $Device.AutopilotSerialNumber, $Device.EntraDeviceObjectId, $Device.ManagedDeviceId, $Device.AutopilotDeviceId) {
-            if (-not [string]::IsNullOrWhiteSpace([string] $Value)) { $Value; break }
-        }
-        ConvertTo-RunPackageText -Value $Name -MaximumLength 512
-    }
-    $GetResult = {
-        param([PSObject] $Record)
-        switch ([string] $Record.ActionStatus) {
-            'True' { 'Completed' }
-            'False' { 'Failed' }
-            'WhatIf' { 'WhatIf preview' }
-            'Skipped' { 'Skipped' }
-            default { 'Unknown result' }
-        }
-    }
     $NewActionRow = {
         param([PSObject] $Record)
         $Action = [string] $Record.Action
         $Row = [ordered] @{
-            name            = & $GetName $Record
+            name            = Get-RunPackageCloudDeviceName $Record
             action          = if ($Stages.Contains($Action)) { $Stages[$Action].Name } else { $Action }
-            result          = & $GetResult $Record
+            result          = Get-RunPackageCloudDeviceResult $Record
             actionAt        = ConvertTo-RunPackageDate -Value $Record.ActionDate
             details         = ConvertTo-RunPackageText -Value $Record.ActionNotes
             reason          = ConvertTo-RunPackageText -Value (ConvertTo-RunPackageReason -Value $Record.SelectionReason)
@@ -72,7 +46,7 @@ function Get-CloudDeviceRunPackage {
             entraLastSeen   = ConvertTo-RunPackageDate -Value $Record.EntraLastSeen
             intuneLastSeen  = ConvertTo-RunPackageDate -Value $Record.IntuneLastSeen
         }
-        $Identifiers = & $GetIdentifiers $Record
+        $Identifiers = Get-RunPackageCloudDeviceIds $Record
         foreach ($Key in $Identifiers.Keys) { $Row[$Key] = $Identifiers[$Key] }
         $Row
     }
@@ -110,10 +84,10 @@ function Get-CloudDeviceRunPackage {
             $Projection.Reason -replace '\.; ', '. '
         }
         $Row = [ordered] @{
-            name                   = & $GetName $Device
+            name                   = Get-RunPackageCloudDeviceName $Device
             decision               = if ($SelectedStages.Count) { @(foreach ($Stage in $SelectedStages) { $Stages[[string] $Stage].Name }) -join '; ' } else { $Projection.Classification }
             reason                 = ConvertTo-RunPackageText -Value $Reason
-            result                 = ConvertTo-RunPackageText -Value @(foreach ($Action in $Actions) { "$($Stages[[string] $Action.Action].Name): $(& $GetResult $Action)" })
+            result                 = ConvertTo-RunPackageText -Value @(foreach ($Action in $Actions) { "$($Stages[[string] $Action.Action].Name): $(Get-RunPackageCloudDeviceResult $Action)" })
             enabled                = & $GetBoolean $Device.Enabled
             entraLastSeen          = ConvertTo-RunPackageDate -Value $Device.EntraLastSeen
             entraLastSeenDays      = & $GetNumber $Device.EntraLastSeenDays
@@ -136,7 +110,7 @@ function Get-CloudDeviceRunPackage {
             autopilotSerialNumber  = ConvertTo-RunPackageText -Value $Device.AutopilotSerialNumber
             autopilotLastContact   = ConvertTo-RunPackageDate -Value $Device.AutopilotLastContacted
         }
-        $Identifiers = & $GetIdentifiers $Device
+        $Identifiers = Get-RunPackageCloudDeviceIds $Device
         foreach ($Key in $Identifiers.Keys) { $Row[$Key] = $Identifiers[$Key] }
         $DeviceRows.Add($Row)
         if ($SelectedStages.Count) { $null = $SelectedDevices.Add($Row) }
@@ -154,7 +128,7 @@ function Get-CloudDeviceRunPackage {
             if ($null -eq $Record) { continue }
             $Action = [string] $Record.Action
             $AddedAt = ConvertTo-RunPackageDate -Value $Record.ActionDate
-            $Row = [ordered] @{ name = & $GetName $Record }
+            $Row = [ordered] @{ name = Get-RunPackageCloudDeviceName $Record }
             if ($AddedAt) {
                 $Row['daysPending'] = (New-TimeSpan -Start $AddedAt -End $Now).Days
                 # The same limits as in Get-CloudDevicesToProcess: only an enabled Entra record can be disabled, and
@@ -185,7 +159,7 @@ function Get-CloudDeviceRunPackage {
             $Row['operatingSystem'] = ConvertTo-RunPackageText -Value $Record.OperatingSystem
             $Row['owner'] = ConvertTo-RunPackageText -Value $Record.OwnerUserPrincipalName
             $Row['intuneUser'] = ConvertTo-RunPackageText -Value $Record.IntuneUserPrincipalName
-            $Identifiers = & $GetIdentifiers $Record
+            $Identifiers = Get-RunPackageCloudDeviceIds $Record
             foreach ($Key in $Identifiers.Keys) { $Row[$Key] = $Identifiers[$Key] }
             $PendingRows.Add($Row)
         }
