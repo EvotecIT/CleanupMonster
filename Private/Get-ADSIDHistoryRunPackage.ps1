@@ -29,17 +29,6 @@ function Get-ADSIDHistoryRunPackage {
     foreach ($Message in $ObjectGuids.Errors) { $Gaps.Add((ConvertTo-RunPackageText -Value $Message)) }
     $Guids = $ObjectGuids.Guids
     $Objects = @($Output['All'] | Where-Object { $null -ne $_ })
-    $GetGuid = {
-        param([string] $DistinguishedName)
-        $Guid = $null
-        if ($DistinguishedName -and $Guids.TryGetValue($DistinguishedName, [ref] $Guid)) { $Guid }
-    }
-    $GetSidDomain = {
-        param([string] $Sid)
-        $DomainSid = $Sid -replace '-\d+$'
-        $Known = if ($Output['DomainSIDs'] -and $DomainSid) { $Output['DomainSIDs'][$DomainSid] }
-        if ($Known) { $Known.Domain } else { $DomainSid }
-    }
 
     $DoneResults = 'Completed', 'Completed with issue'
     $FailedResults = 'Failed', 'Completed with issue'
@@ -66,13 +55,13 @@ function Get-ADSIDHistoryRunPackage {
         [ordered] @{
             name              = ConvertTo-RunPackageText -Value $Record.ObjectName -MaximumLength 512
             sid               = $Sid
-            sidDomain         = & $GetSidDomain $Sid
+            sidDomain         = Get-RunPackageSidDomain -Sid $Sid -Output $Output
             result            = $Result
             actionAt          = $Record.ActionDate
             error             = ConvertTo-RunPackageText -Value @($Record.ActionError, $Record.VerificationError)
             domain            = $Record.ObjectDomain
             distinguishedName = ConvertTo-RunPackageText -Value $Record.ObjectDN
-            objectGuid        = & $GetGuid $Record.ObjectDN
+            objectGuid        = Get-RunPackageObjectGuid -Guids $Guids -DistinguishedName $Record.ObjectDN
         }
     }
     foreach ($Record in $CurrentRun) {
@@ -139,7 +128,7 @@ function Get-ADSIDHistoryRunPackage {
             samAccountName    = ConvertTo-RunPackageText -Value $Object.SamAccountName
             userPrincipalName = ConvertTo-RunPackageText -Value $Object.UserPrincipalName
             distinguishedName = ConvertTo-RunPackageText -Value $Key
-            objectGuid        = & $GetGuid $Key
+            objectGuid        = Get-RunPackageObjectGuid -Guids $Guids -DistinguishedName $Key
         }
         $ObjectRows.Add($Row)
         $Item = @{ Name = $Row.name; Kind = $(if ($Row.objectType) { $Row.objectType } else { 'directory object' }); ObjectGuid = $Row.objectGuid; Domain = $Row.domain; Reason = $Row.reason }

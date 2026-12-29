@@ -51,56 +51,16 @@ function Get-ADComputerRunPackage {
         }
     }
 
-    # A move that never started leaves no trace on the record, so this run goes by its own setting. Stored records have
-    # only their properties.
-    $IsDisableAndMove = {
-        param([PSObject] $Record)
-        if ([string] $Record.Action -ne 'Disable') { return $false }
-        if ($Record.ActionDate -is [DateTime] -and $Record.ActionDate -ge $Started) { return $DisableAndMove }
-        $null -ne $Record.PSObject.Properties['MoveActionResult']
-    }
-    $GetOutcome = {
-        param([PSObject] $Record)
-        # Records saved by older versions have only the status and the error, not whether each step was attempted.
-        if ($null -eq $Record.PSObject.Properties['ActionAttempted'] -and $null -eq $Record.PSObject.Properties['DisableActionResult']) {
-            switch ([string] $Record.ActionStatus) {
-                'True' { return 'Completed' }
-                'WhatIf' { return 'WhatIf preview' }
-                'False' { if (-not [string]::IsNullOrWhiteSpace([string] $Record.ActionComment)) { return 'Failed' } }
-                default { return 'Unknown result' }
-            }
-        }
-        (Get-ADComputerReportOutcome -Computer $Record -DisableAndMove:(& $IsDisableAndMove $Record)).Label
-    }
-    $GetError = {
-        param([PSObject] $Record, [string] $Outcome)
-        if (-not [string]::IsNullOrWhiteSpace([string] $Record.ActionComment)) {
-            ([string] $Record.ActionComment).Trim()
-        } elseif ($Outcome -eq 'Skipped' -and $Record.ProtectedFromAccidentalDeletion) {
-            'It is protected from accidental deletion, so nothing was done.'
-        } elseif ($Outcome -eq 'Partially completed' -and [string] $Record.DisableActionResult -eq 'True') {
-            'It was disabled but not moved.'
-        }
-    }
-    $GetIdentity = {
-        param([PSObject] $Computer)
-        $Name = if ($Computer.SamAccountName) { ([string] $Computer.SamAccountName).TrimEnd('$') } else { $Computer.DNSHostName }
-        [ordered] @{
-            name       = ConvertTo-RunPackageText -Value $Name -MaximumLength 512
-            domain     = $Computer.DomainName
-            objectGuid = if ($Computer.ObjectGuid) { ([guid] $Computer.ObjectGuid).ToString('D') }
-        }
-    }
     $StageNames = @{ Disable = 'Disable'; Move = 'Move'; Delete = 'Delete'; 'Not required' = 'Keep'; ExcludedByFilter = 'Excluded by filter'; ExcludedBySetting = 'Excluded by setting' }
 
     $HandledNow = [System.Collections.Generic.Dictionary[string, object]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $NewActionRow = {
         param([PSObject] $Record)
-        $Outcome = & $GetOutcome $Record
-        $Row = & $GetIdentity $Record
-        $Row['action'] = if (& $IsDisableAndMove $Record) { 'Disable and move' } else { [string] $Record.Action }
+        $Outcome = Get-RunPackageComputerOutcome -Record $Record -Started $Started -DisableAndMove $DisableAndMove
+        $Row = Get-RunPackageComputerIdentity $Record
+        $Row['action'] = if (Test-RunPackageDisableAndMove -Record $Record -Started $Started -DisableAndMove $DisableAndMove) { 'Disable and move' } else { [string] $Record.Action }
         $Row['result'] = $Outcome
-        $Row['error'] = ConvertTo-RunPackageText -Value (& $GetError $Record $Outcome)
+        $Row['error'] = ConvertTo-RunPackageText -Value (Get-RunPackageComputerError $Record $Outcome)
         $Row['actionAt'] = $Record.ActionDate
         $Row['reason'] = ConvertTo-RunPackageText -Value (ConvertTo-RunPackageReason -Value $Record.SelectionReason)
         $Row['operatingSystem'] = ConvertTo-RunPackageText -Value $Record.OperatingSystem
@@ -149,7 +109,7 @@ function Get-ADComputerRunPackage {
                 $Stages = $Decisions[$Key]
                 @(foreach ($Stage in $Stages.Keys) { "${Stage}: $($Stages[$Stage])" }) -join ' '
             }
-            $Row = & $GetIdentity $Computer
+            $Row = Get-RunPackageComputerIdentity $Computer
             if ($Row['objectGuid']) { $Guids[$Key] = $Row['objectGuid'] }
             $PendingRecord = if ($PendingComputers) { $PendingComputers[$Key] }
             # The rules can select a computer that is already disabled, and then there is nothing left to disable.
@@ -201,7 +161,7 @@ function Get-ADComputerRunPackage {
         foreach ($Key in @($PendingComputers.Keys)) {
             $Record = $PendingComputers[$Key]
             if ($null -eq $Record) { continue }
-            $Row = & $GetIdentity $Record
+            $Row = Get-RunPackageComputerIdentity $Record
             if (-not $Row['objectGuid'] -and $Guids.ContainsKey($Key)) { $Row['objectGuid'] = $Guids[$Key] }
             $Row['lastAction'] = [string] $Record.Action
             $Row['addedAt'] = $Record.ActionDate

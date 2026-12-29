@@ -1,6 +1,6 @@
 ### Unreleased
 
-- Add `RunPackagePath` to all four cleanup commands. It saves the data behind the report for TestimoX Service: every object with its decision and reason, pending objects with their due date, actions with results and errors, and the stored history. It needs a PSSharedGoods version with `Export-RunPackage`.
+- Add `RunPackagePath` to all four cleanup commands. TestimoX Service can import the data behind the report, including each object with its decision and reason, pending objects with their due dates, action results, errors and the stored history. CleanupMonster includes the package writer from PSSharedGoods 0.0.315.
 - Fix service account cleanup when a domain can't be read. The accounts of the previous domain were processed a second time, which could double the disable and delete limits. The domain is now skipped and the error is logged.
 - Fix report-only computer cleanup, which showed an error for every selected computer and left its selection reason empty.
 

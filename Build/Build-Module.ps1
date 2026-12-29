@@ -33,16 +33,16 @@ Build-Module -ModuleName 'CleanupMonster' {
     }
     New-ConfigurationManifest @Manifest
 
-    New-ConfigurationModule -Type ApprovedModule -Name 'PSSharedGoods' -Guid Auto -Version 'Latest' -VersionSource PSGallery
+    New-ConfigurationModule -Type ApprovedModule -Name 'PSSharedGoods' -Guid Auto -RequiredVersion '0.0.315' -VersionSource PSGallery
     New-ConfigurationModule -Type RequiredModule -Name 'PSWriteHTML' -Guid Auto -Version '1.42.0' -VersionSource PSGallery
     New-ConfigurationModule -Type RequiredModule -Name 'PSEventViewer' -Guid Auto -Version '4.0.0' -VersionSource PSGallery
-    New-ConfigurationModule -Type RequiredModule -Name 'ADEssentials' -Guid Auto -Version '1.0.7' -VersionSource PSGallery
+    New-ConfigurationModule -Type RequiredModule -Name 'ADEssentials' -Guid Auto -RequiredVersion '1.0.7' -VersionSource PSGallery
     New-ConfigurationModule -Type ApprovedModule -Name 'PSWriteColor' -Guid '0b0ba5c5-ec85-4c2b-a718-874e55a8bc3f' -Version 'Latest' -VersionSource PSGallery
     New-ConfigurationModule -Type ExternalModule -Name @(
         'ActiveDirectory', 'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Management'
         'Microsoft.WSMan.Management', 'NetTCPIP', 'CimCmdlets'
     )
-    New-ConfigurationModule -Type ApprovedModule -Name 'Connectimo', 'PSUnifi', 'PSWebToolbox', 'PSMyPassword', 'PSPublishModule', 'ADEssentials'
+    New-ConfigurationModule -Type ApprovedModule -Name 'ADEssentials' -RequiredVersion '1.0.7' -VersionSource PSGallery
     New-ConfigurationModuleSkip -IgnoreModuleName 'PowerJamf', 'GraphEssentials' -IgnoreFunctionName @(
         'Disable-MyDevice', 'Get-JamfDevice', 'Get-MyDevice', 'Get-MyDeviceIntune',
         'Invoke-MyDeviceRetire', 'Remove-MyAutopilotDevice', 'Remove-MyDevice', 'Remove-MyDeviceIntuneRecord'
